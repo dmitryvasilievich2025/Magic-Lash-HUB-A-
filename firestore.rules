@@ -1,0 +1,34 @@
+
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    
+    // Перевірка авторизації
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    // Правила для користувачів
+    match /users/{userId} {
+      allow read: if isAuthenticated();
+      allow write: if isAuthenticated() && request.auth.uid == userId;
+    }
+
+    // Правила для курсів - дозволяємо читання всім, запис усім авторизованим (Адмінам/Спеціалістам)
+    match /courses/{courseId} {
+      allow read: if true;
+      allow write: if isAuthenticated();
+    }
+
+    // Правила для інвойсів
+    match /invoices/{invoiceId} {
+      allow read: if isAuthenticated();
+      allow write: if isAuthenticated();
+    }
+
+    // Загальні правила для всього іншого
+    match /{document=**} {
+      allow read, write: if isAuthenticated();
+    }
+  }
+}
