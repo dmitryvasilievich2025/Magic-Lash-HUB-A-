@@ -2,7 +2,7 @@
 export type UserRole = 'guest' | 'student' | 'specialist' | 'admin';
 export type Language = 'uk' | 'en';
 
-export type TabType = 'showcase' | 'my-courses' | 'courses-admin' | 'finance' | 'ai-lab' | 'live-assistant' | 'guest-chat' | 'specialist-dashboard' | 'staff';
+export type TabType = 'showcase' | 'my-courses' | 'courses-admin' | 'finance' | 'ai-lab' | 'live-assistant' | 'guest-chat' | 'specialist-dashboard' | 'staff' | 'knowledge-base';
 
 export interface QuizQuestion {
   id: string;

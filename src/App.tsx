@@ -12,6 +12,7 @@ import StudentDashboard from './components/StudentDashboard';
 import GuestChat from './components/GuestChat';
 import SpecialistDashboard from './components/SpecialistDashboard';
 import StaffManagement from './components/StaffManagement';
+import KnowledgeBase from './components/knowledge/KnowledgeBase';
 import Header from './components/layout/Header';
 import Sidebar from './components/layout/Sidebar';
 import AuthModal from './components/auth/AuthModal';
@@ -321,6 +322,9 @@ const App: React.FC = () => {
                   <div className="text-center"><p className="text-xl font-black text-white uppercase">Програм не знайдено</p><p className="text-gray-500 text-xs mt-1 uppercase font-bold tracking-widest">Ви можете створити першу програму прямо зараз</p></div>
                   <button onClick={handleCreateInitialCourse} className="px-8 py-4 bg-purple-600 text-white rounded-2xl text-[10px] font-black uppercase shadow-xl hover:bg-purple-700 transition-all">Створити перший курс</button>
                 </div>
+          )}
+          {activeTab === 'knowledge-base' && (role === 'admin' || role === 'specialist') && (
+            <KnowledgeBase lang={language} />
           )}
           {activeTab === 'finance' && role !== 'guest' && <FinanceHub lang={language} invoices={invoices} setInvoices={() => { }} userRole={role} studentName={user?.displayName} courses={courses} />}
           {activeTab === 'ai-lab' && role === 'admin' && <AILab lang={language} />}
