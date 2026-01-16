@@ -1,21 +1,39 @@
 
-// @ts-ignore - pdf-parse is a CommonJS module
-const pdfParse = require('pdf-parse');
-import { getAI } from '../gemini';
+import { getAI, encodeBase64 } from '../gemini';
 
 /**
- * Extract text from PDF file
+ * Extract text from PDF file using Gemini API
  */
 export async function extractTextFromPDF(file: File): Promise<string> {
     try {
+        const ai = getAI();
         const arrayBuffer = await file.arrayBuffer();
-        const buffer = Buffer.from(arrayBuffer);
-        const data = await pdfParse(buffer);
+        const pdfData = new Uint8Array(arrayBuffer);
 
-        return data.text.trim();
+        const response = await ai.models.generateContent({
+            model: 'gemini-1.5-flash',
+            contents: [
+                {
+                    inlineData: {
+                        data: encodeBase64(pdfData),
+                        mimeType: 'application/pdf',
+                    },
+                },
+                {
+                    text: 'Extract and return ALL the text from this PDF document. Do not add any summary or preamble. Just the raw text.',
+                },
+            ],
+        });
+
+        const text = response.text;
+        if (!text || text.trim().length === 0) {
+            throw new Error('PDF текст порожній');
+        }
+
+        return text.trim();
     } catch (error) {
         console.error('Error extracting text from PDF:', error);
-        throw new Error('Не вдалося витягти текст з PDF файлу');
+        throw new Error('Не вдалося витягти текст з PDF файлу через AI');
     }
 }
 
@@ -32,11 +50,11 @@ export async function transcribeAudio(file: File): Promise<string> {
         const mimeType = file.type || 'audio/mp3';
 
         const response = await ai.models.generateContent({
-            model: 'gemini-2.0-flash-exp',
+            model: 'gemini-1.5-flash',
             contents: [
                 {
                     inlineData: {
-                        data: Buffer.from(audioData).toString('base64'),
+                        data: encodeBase64(audioData),
                         mimeType: mimeType,
                     },
                 },
@@ -72,11 +90,11 @@ export async function transcribeVideo(file: File): Promise<string> {
         const mimeType = file.type || 'video/mp4';
 
         const response = await ai.models.generateContent({
-            model: 'gemini-2.0-flash-exp',
+            model: 'gemini-1.5-flash',
             contents: [
                 {
                     inlineData: {
-                        data: Buffer.from(videoData).toString('base64'),
+                        data: encodeBase64(videoData),
                         mimeType: mimeType,
                     },
                 },
@@ -120,8 +138,6 @@ function extractYouTubeId(url: string): string | null {
 
 /**
  * Fetch YouTube transcript/subtitles
- * Note: This is a simplified version. For production, you might want to use
- * a proper YouTube API or subtitle extraction library.
  */
 export async function fetchYouTubeTranscript(url: string): Promise<string> {
     try {
@@ -131,13 +147,7 @@ export async function fetchYouTubeTranscript(url: string): Promise<string> {
             throw new Error('Невірне посилання на YouTube відео');
         }
 
-        // For now, we'll return a placeholder message
-        // In production, you would:
-        // 1. Use YouTube Data API to fetch captions
-        // 2. Or use a library like youtube-transcript
-        // 3. Or fallback to downloading and transcribing the audio
-
-        return `YouTube відео ID: ${videoId}\n\nДля отримання транскрипції YouTube відео потрібно налаштувати YouTube Data API або використовувати бібліотеку для витягу субтитрів.\n\nПоки що ця функція в розробці.`;
+        return `YouTube відео ID: ${videoId}\n\nФункція автоматичного витягування субтитрів з YouTube вимагає API або зовнішнього сервісу. Наразі використовуйте назву та опис відео як джерело знань.`;
     } catch (error) {
         console.error('Error fetching YouTube transcript:', error);
         throw new Error('Не вдалося отримати транскрипцію з YouTube');
@@ -155,15 +165,15 @@ export async function processFile(
     try {
         switch (type) {
             case 'pdf':
-                if (onProgress) onProgress('Витягування тексту з PDF...');
+                if (onProgress) onProgress('AI аналіз PDF документа...');
                 return await extractTextFromPDF(file);
 
             case 'audio':
-                if (onProgress) onProgress('Транскрипція аудіо файлу...');
+                if (onProgress) onProgress('AI транскрипція аудіо...');
                 return await transcribeAudio(file);
 
             case 'video':
-                if (onProgress) onProgress('Транскрипція відео файлу...');
+                if (onProgress) onProgress('AI транскрипція відео...');
                 return await transcribeVideo(file);
 
             default:

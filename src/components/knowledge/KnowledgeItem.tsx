@@ -1,13 +1,14 @@
 
 import React from 'react';
-import { Edit2, Trash2, Calendar, Tag } from 'lucide-react';
-import { KnowledgeEntry } from '../../types/rag';
+import { Edit2, Trash2, Calendar, Tag, FileText, Music, Video, Youtube, ExternalLink, Download } from 'lucide-react';
+import { KnowledgeEntry, KnowledgeType } from '../../types/rag';
 
 interface Props {
     entry: KnowledgeEntry;
     lang: 'uk' | 'en';
     onEdit: (entry: KnowledgeEntry) => void;
     onDelete: (id: string) => void;
+    onView: (entry: KnowledgeEntry) => void;
 }
 
 const categoryColors: Record<string, string> = {
@@ -38,7 +39,7 @@ const categoryLabels: Record<string, { uk: string; en: string }> = {
     employees: { uk: 'Співробітники', en: 'Employees' },
 };
 
-const KnowledgeItem: React.FC<Props> = ({ entry, lang, onEdit, onDelete }) => {
+const KnowledgeItem: React.FC<Props> = ({ entry, lang, onEdit, onDelete, onView }) => {
     const formatDate = (dateString: string) => {
         const date = new Date(dateString);
         return date.toLocaleDateString(lang === 'uk' ? 'uk-UA' : 'en-US', {
@@ -53,11 +54,38 @@ const KnowledgeItem: React.FC<Props> = ({ entry, lang, onEdit, onDelete }) => {
         return text.substring(0, maxLength) + '...';
     };
 
+    const renderTypeIcon = (type: KnowledgeType, size = 16) => {
+        switch (type) {
+            case 'text': return <FileText size={size} />;
+            case 'pdf': return <FileText size={size} className="text-red-400" />;
+            case 'audio': return <Music size={size} className="text-blue-400" />;
+            case 'video': return <Video size={size} className="text-purple-400" />;
+            case 'youtube': return <Youtube size={size} className="text-red-500" />;
+            default: return <FileText size={size} />;
+        }
+    };
+
+    const getMediaUrl = () => {
+        if (entry.type === 'youtube') return entry.metadata.sourceUrl;
+        return entry.rawData?.pdfUrl || entry.rawData?.audioUrl || entry.rawData?.videoUrl;
+    };
+
+    const mediaUrl = getMediaUrl();
+
     return (
-        <div className="bg-[#12141C] border border-[#1F232B] rounded-3xl p-6 space-y-4 shadow-lg group hover:border-purple-500/20 transition-all">
+        <div
+            onClick={() => onView(entry)}
+            className="bg-[#12141C] border border-[#1F232B] rounded-3xl p-6 space-y-4 shadow-lg group hover:border-purple-500/20 transition-all cursor-pointer relative"
+        >
             {/* Header */}
             <div className="flex items-start justify-between gap-4">
                 <div className="flex-1 min-w-0">
+                    <div className="flex items-center gap-2 mb-1">
+                        {renderTypeIcon(entry.type)}
+                        <span className="text-[10px] font-black uppercase text-gray-500 tracking-widest">
+                            {entry.type}
+                        </span>
+                    </div>
                     <h3 className="text-lg font-black text-white uppercase tracking-tight truncate">
                         {entry.title}
                     </h3>
@@ -70,7 +98,18 @@ const KnowledgeItem: React.FC<Props> = ({ entry, lang, onEdit, onDelete }) => {
                         </span>
                     </div>
                 </div>
-                <div className="flex items-center gap-2 opacity-0 group-hover:opacity-100 transition-opacity">
+                <div className="flex items-center gap-2 opacity-0 group-hover:opacity-100 transition-opacity" onClick={(e) => e.stopPropagation()}>
+                    {mediaUrl && (
+                        <a
+                            href={mediaUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="p-2 text-gray-600 hover:text-blue-400 hover:bg-blue-400/10 rounded-xl transition-all"
+                            title={lang === 'uk' ? 'Переглянути оригінал' : 'View Original'}
+                        >
+                            {entry.type === 'youtube' ? <ExternalLink size={16} /> : <Download size={16} />}
+                        </a>
+                    )}
                     <button
                         onClick={() => onEdit(entry)}
                         className="p-2 text-gray-600 hover:text-purple-500 hover:bg-purple-500/10 rounded-xl transition-all"

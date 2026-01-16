@@ -1,9 +1,11 @@
 
-import React, { useState } from 'react';
-import { X, Save, Upload, FileText, Music, Video, Youtube, Loader2 } from 'lucide-react';
+import React, { useState, useRef, useEffect } from 'react';
+import { X, Save, Upload, FileText, Music, Video, Youtube, Loader2, Sparkles } from 'lucide-react';
+import { motion, AnimatePresence } from 'framer-motion';
 import { KnowledgeEntry, KnowledgeCategory, KnowledgeType } from '../../types/rag';
 import { uploadFile, generateFilePath } from '../../services/rag/storageService';
 import { processFile, fetchYouTubeTranscript } from '../../services/rag/contentProcessors';
+import { suggestTags } from '../../services/gemini';
 
 interface Props {
     lang: 'uk' | 'en';
@@ -43,7 +45,15 @@ const KnowledgeEditor: React.FC<Props> = ({ lang, entry, onSave, onCancel }) => 
     const [uploadProgress, setUploadProgress] = useState(0);
     const [processingStatus, setProcessingStatus] = useState('');
     const [isProcessing, setIsProcessing] = useState(false);
+    const [isSuggestingTags, setIsSuggestingTags] = useState(false);
     const [fileUrl, setFileUrl] = useState(entry?.rawData?.pdfUrl || entry?.rawData?.audioUrl || entry?.rawData?.videoUrl || '');
+    const progressRef = useRef<HTMLDivElement>(null);
+
+    useEffect(() => {
+        if (progressRef.current) {
+            progressRef.current.style.width = `${uploadProgress}%`;
+        }
+    }, [uploadProgress]);
 
     const t = {
         title: lang === 'uk' ? (entry ? 'Редагувати Запис' : 'Новий Запис') : (entry ? 'Edit Entry' : 'New Entry'),
@@ -63,12 +73,15 @@ const KnowledgeEditor: React.FC<Props> = ({ lang, entry, onSave, onCancel }) => 
         selectFile: lang === 'uk' ? 'Вибрати файл' : 'Select file',
         dropFile: lang === 'uk' ? 'або перетягніть файл сюди' : 'or drag and drop file here',
         processing: lang === 'uk' ? 'Обробка...' : 'Processing...',
+        aiSuggest: lang === 'uk' ? 'AI Підказка' : 'AI Suggest',
+        generatingEmbeddings: lang === 'uk' ? 'Створення векторного пошуку...' : 'Generating semantic index...',
         types: {
             text: lang === 'uk' ? 'Текст' : 'Text',
             pdf: lang === 'uk' ? 'PDF' : 'PDF',
             audio: lang === 'uk' ? 'Аудіо' : 'Audio',
             video: lang === 'uk' ? 'Відео' : 'Video',
             youtube: lang === 'uk' ? 'YouTube' : 'YouTube',
+            database_link: lang === 'uk' ? 'База Даних' : 'Database Link',
         },
     };
 
@@ -140,6 +153,23 @@ const KnowledgeEditor: React.FC<Props> = ({ lang, entry, onSave, onCancel }) => 
         }
     };
 
+    const handleSuggestTags = async () => {
+        if (!content.trim()) return;
+        setIsSuggestingTags(true);
+        try {
+            const suggested = await suggestTags(content);
+            if (suggested.length > 0) {
+                const existingTags = tagsInput.split(',').map(t => t.trim()).filter(t => t);
+                const combined = Array.from(new Set([...existingTags, ...suggested]));
+                setTagsInput(combined.join(', '));
+            }
+        } catch (error) {
+            console.error('Error suggesting tags:', error);
+        } finally {
+            setIsSuggestingTags(false);
+        }
+    };
+
     const handleSubmit = async (e: React.FormEvent) => {
         e.preventDefault();
 
@@ -148,42 +178,74 @@ const KnowledgeEditor: React.FC<Props> = ({ lang, entry, onSave, onCancel }) => 
             return;
         }
 
-        // Process file if needed
-        if (selectedFile && !fileUrl && contentType !== 'text') {
-            await handleProcessFile();
-            return; // Will be called again after processing
+        setIsProcessing(true);
+
+        try {
+            let currentFileUrl = fileUrl;
+            let currentContent = content.trim();
+
+            // Process file if needed
+            if (selectedFile && !currentFileUrl && contentType !== 'text') {
+                setProcessingStatus(lang === 'uk' ? 'Завантаження та обробка файлу...' : 'Uploading and processing file...');
+
+                // 1. Upload
+                const path = generateFilePath(contentType, selectedFile.name);
+                currentFileUrl = await uploadFile(selectedFile, path, setUploadProgress);
+                setFileUrl(currentFileUrl);
+
+                // 2. Process content
+                if (contentType === 'pdf') {
+                    currentContent = await processFile(selectedFile, 'pdf', setProcessingStatus);
+                } else if (contentType === 'audio') {
+                    currentContent = await processFile(selectedFile, 'audio', setProcessingStatus);
+                } else if (contentType === 'video') {
+                    currentContent = await processFile(selectedFile, 'video', setProcessingStatus);
+                }
+                setContent(currentContent);
+            }
+
+            // Process YouTube if needed
+            if (contentType === 'youtube' && youtubeUrl && !currentContent) {
+                setProcessingStatus(lang === 'uk' ? 'Отримання транскрипції YouTube...' : 'Fetching YouTube transcript...');
+                currentContent = await fetchYouTubeTranscript(youtubeUrl);
+                setContent(currentContent);
+            }
+
+            setProcessingStatus(t.generatingEmbeddings);
+
+            const tags = tagsInput
+                .split(',')
+                .map((tag) => tag.trim())
+                .filter((tag) => tag.length > 0);
+
+            const newEntry: Omit<KnowledgeEntry, 'id'> = {
+                type: contentType,
+                category,
+                title: title.trim(),
+                content: currentContent,
+                metadata: {
+                    tags,
+                    uploadDate: entry?.metadata.uploadDate || new Date().toISOString(),
+                    lastUpdated: new Date().toISOString(),
+                    fileName: selectedFile?.name,
+                    sourceUrl: contentType === 'youtube' ? youtubeUrl : undefined,
+                    embedding: entry?.metadata.embedding, // Pass through existing embedding
+                },
+                rawData: currentFileUrl ? {
+                    pdfUrl: contentType === 'pdf' ? currentFileUrl : undefined,
+                    audioUrl: contentType === 'audio' ? currentFileUrl : undefined,
+                    videoUrl: contentType === 'video' ? currentFileUrl : undefined,
+                } : undefined,
+            };
+
+            await onSave(newEntry);
+        } catch (error: any) {
+            console.error('Error saving entry:', error);
+            setProcessingStatus(lang === 'uk' ? `Помилка: ${error.message}` : `Error: ${error.message}`);
+        } finally {
+            setIsProcessing(false);
+            setUploadProgress(0);
         }
-
-        if (contentType === 'youtube' && youtubeUrl && !content) {
-            await handleYouTubeProcess();
-            return;
-        }
-
-        const tags = tagsInput
-            .split(',')
-            .map((tag) => tag.trim())
-            .filter((tag) => tag.length > 0);
-
-        const newEntry: Omit<KnowledgeEntry, 'id'> = {
-            type: contentType,
-            category,
-            title: title.trim(),
-            content: content.trim(),
-            metadata: {
-                tags,
-                uploadDate: entry?.metadata.uploadDate || new Date().toISOString(),
-                lastUpdated: new Date().toISOString(),
-                fileName: selectedFile?.name,
-                sourceUrl: contentType === 'youtube' ? youtubeUrl : undefined,
-            },
-            rawData: fileUrl ? {
-                pdfUrl: contentType === 'pdf' ? fileUrl : undefined,
-                audioUrl: contentType === 'audio' ? fileUrl : undefined,
-                videoUrl: contentType === 'video' ? fileUrl : undefined,
-            } : undefined,
-        };
-
-        onSave(newEntry);
     };
 
     const renderTypeIcon = (type: KnowledgeType) => {
@@ -266,8 +328,8 @@ const KnowledgeEditor: React.FC<Props> = ({ lang, entry, onSave, onCancel }) => 
                                     type="button"
                                     onClick={() => setContentType(type)}
                                     className={`p-4 rounded-xl border-2 transition-all flex flex-col items-center gap-2 ${contentType === type
-                                            ? 'bg-purple-500/20 border-purple-500 text-purple-400'
-                                            : 'bg-[#0A0C10] border-[#1F232B] text-gray-500 hover:border-white/10'
+                                        ? 'bg-purple-500/20 border-purple-500 text-purple-400'
+                                        : 'bg-[#0A0C10] border-[#1F232B] text-gray-500 hover:border-white/10'
                                         }`}
                                 >
                                     {renderTypeIcon(type)}
@@ -318,14 +380,23 @@ const KnowledgeEditor: React.FC<Props> = ({ lang, entry, onSave, onCancel }) => 
                                         <Loader2 className="animate-spin text-purple-500" size={20} />
                                         <span className="text-sm font-bold text-gray-400">{processingStatus}</span>
                                     </div>
-                                    {uploadProgress > 0 && uploadProgress < 100 && (
-                                        <div className="w-full bg-[#1F232B] rounded-full h-2">
-                                            <div
-                                                className="bg-purple-500 h-2 rounded-full transition-all"
-                                                style={{ width: `${uploadProgress}%` }}
-                                            />
-                                        </div>
-                                    )}
+                                    <AnimatePresence>
+                                        {uploadProgress > 0 && uploadProgress < 100 && (
+                                            <motion.div
+                                                initial={{ opacity: 0, height: 0 }}
+                                                animate={{ opacity: 1, height: 'auto' }}
+                                                exit={{ opacity: 0, height: 0 }}
+                                                className="w-full bg-[#1F232B] rounded-full h-2 overflow-hidden mt-4"
+                                            >
+                                                <motion.div
+                                                    initial={{ width: 0 }}
+                                                    animate={{ width: `${uploadProgress}%` }}
+                                                    className="bg-purple-500 h-2 rounded-full"
+                                                    transition={{ type: "spring", stiffness: 300, damping: 30 }}
+                                                />
+                                            </motion.div>
+                                        )}
+                                    </AnimatePresence>
                                 </div>
                             )}
                         </div>
@@ -350,9 +421,24 @@ const KnowledgeEditor: React.FC<Props> = ({ lang, entry, onSave, onCancel }) => 
 
                     {/* Tags */}
                     <div className="space-y-3">
-                        <label className="text-[10px] font-black uppercase text-gray-500 tracking-widest">
-                            {t.tagsLabel}
-                        </label>
+                        <div className="flex items-center justify-between">
+                            <label className="text-[10px] font-black uppercase text-gray-500 tracking-widest">
+                                {t.tagsLabel}
+                            </label>
+                            <button
+                                type="button"
+                                onClick={handleSuggestTags}
+                                disabled={isSuggestingTags || !content.trim()}
+                                className="flex items-center gap-2 text-[10px] font-black uppercase text-purple-400 hover:text-purple-300 transition-all disabled:opacity-30"
+                            >
+                                {isSuggestingTags ? (
+                                    <Loader2 size={12} className="animate-spin" />
+                                ) : (
+                                    <Sparkles size={12} />
+                                )}
+                                {t.aiSuggest}
+                            </button>
+                        </div>
                         <input
                             type="text"
                             value={tagsInput}

@@ -7,10 +7,12 @@ import {
     deleteKnowledgeEntry,
     addKnowledgeEntry,
     updateKnowledgeEntry,
+    searchKnowledge,
 } from '../../services/ragService';
 import KnowledgeItem from './KnowledgeItem';
 import KnowledgeEditor from './KnowledgeEditor';
 import KnowledgeSearch from './KnowledgeSearch';
+import KnowledgeViewer from './KnowledgeViewer';
 
 interface Props {
     lang: 'uk' | 'en';
@@ -21,8 +23,12 @@ const KnowledgeBase: React.FC<Props> = ({ lang }) => {
     const [isLoading, setIsLoading] = useState(true);
     const [isEditorOpen, setIsEditorOpen] = useState(false);
     const [editingEntry, setEditingEntry] = useState<KnowledgeEntry | null>(null);
+    const [viewingEntry, setViewingEntry] = useState<KnowledgeEntry | null>(null);
     const [searchQuery, setSearchQuery] = useState('');
     const [selectedCategories, setSelectedCategories] = useState<KnowledgeCategory[]>([]);
+    const [useSemantic, setUseSemantic] = useState(false);
+    const [semanticResults, setSemanticResults] = useState<KnowledgeEntry[] | null>(null);
+    const [isSearchingSemantic, setIsSearchingSemantic] = useState(false);
 
     useEffect(() => {
         const unsubscribe = subscribeToKnowledge((fetchedEntries) => {
@@ -33,7 +39,29 @@ const KnowledgeBase: React.FC<Props> = ({ lang }) => {
         return () => unsubscribe();
     }, []);
 
+    useEffect(() => {
+        if (useSemantic && searchQuery.trim()) {
+            setIsSearchingSemantic(true);
+            searchKnowledge(searchQuery, selectedCategories, true)
+                .then(results => {
+                    setSemanticResults(results);
+                    setIsSearchingSemantic(false);
+                })
+                .catch(err => {
+                    console.error("Semantic search error:", err);
+                    setIsSearchingSemantic(false);
+                    setSemanticResults(null);
+                });
+        } else {
+            setSemanticResults(null);
+        }
+    }, [useSemantic, searchQuery, selectedCategories]);
+
     const filteredEntries = useMemo(() => {
+        if (useSemantic && semanticResults !== null) {
+            return semanticResults;
+        }
+
         let filtered = entries;
 
         // Category filter
@@ -57,7 +85,7 @@ const KnowledgeBase: React.FC<Props> = ({ lang }) => {
         }
 
         return filtered;
-    }, [entries, selectedCategories, searchQuery]);
+    }, [entries, selectedCategories, searchQuery, useSemantic, semanticResults]);
 
     const handleAddNew = () => {
         setEditingEntry(null);
@@ -149,13 +177,22 @@ const KnowledgeBase: React.FC<Props> = ({ lang }) => {
                         setSearchQuery={setSearchQuery}
                         selectedCategories={selectedCategories}
                         setSelectedCategories={setSelectedCategories}
+                        useSemantic={useSemantic}
+                        setUseSemantic={setUseSemantic}
                     />
                 </div>
             </div>
 
             {/* Content */}
             <div className="flex-1 overflow-y-auto p-8">
-                {filteredEntries.length === 0 ? (
+                {isSearchingSemantic ? (
+                    <div className="flex flex-col items-center justify-center p-12 space-y-4">
+                        <Loader2 className="animate-spin text-purple-500" size={32} />
+                        <p className="text-[10px] font-black uppercase text-gray-500 tracking-widest italic">
+                            {lang === 'uk' ? 'Шукаємо за змістом...' : 'Searching by meaning...'}
+                        </p>
+                    </div>
+                ) : filteredEntries.length === 0 ? (
                     <div className="flex flex-col items-center justify-center h-full space-y-6">
                         <div className="w-20 h-20 bg-purple-500/10 rounded-3xl flex items-center justify-center text-purple-500">
                             <Database size={40} />
@@ -176,6 +213,7 @@ const KnowledgeBase: React.FC<Props> = ({ lang }) => {
                                 lang={lang}
                                 onEdit={handleEdit}
                                 onDelete={handleDelete}
+                                onView={setViewingEntry}
                             />
                         ))}
                     </div>
@@ -192,6 +230,14 @@ const KnowledgeBase: React.FC<Props> = ({ lang }) => {
                         setIsEditorOpen(false);
                         setEditingEntry(null);
                     }}
+                />
+            )}
+            {/* Viewer Modal */}
+            {viewingEntry && (
+                <KnowledgeViewer
+                    lang={lang}
+                    entry={viewingEntry}
+                    onClose={() => setViewingEntry(null)}
                 />
             )}
         </div>

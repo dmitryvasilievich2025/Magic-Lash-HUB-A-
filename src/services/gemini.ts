@@ -51,7 +51,7 @@ export const analyzeLashWork = async (images: string[], prompt: string): Promise
   }));
 
   const response = await ai.models.generateContent({
-    model: 'gemini-3-pro-preview',
+    model: 'gemini-1.5-pro',
     contents: {
       parts: [...parts, { text: prompt }]
     },
@@ -100,7 +100,7 @@ export const generateCourseStructure = async (rawText: string): Promise<Section[
   const ai = getAI();
 
   const response = await ai.models.generateContent({
-    model: 'gemini-3-flash-preview',
+    model: 'gemini-1.5-flash',
     contents: `
       Analyze the following unstructured text.
       Organize it into a structured array of SECTIONS -> LESSONS -> STEPS for a learning platform.
@@ -213,7 +213,7 @@ export const generateCourseSummary = async (course: Course): Promise<string> => 
   ).join('\n\n') || '';
 
   const response = await ai.models.generateContent({
-    model: 'gemini-3-flash-preview',
+    model: 'gemini-1.5-flash',
     contents: `
       Act as a professional educational copywriter for the Beauty Industry (Lash & Brow).
       Write a compelling, structured course description (summary).
@@ -254,7 +254,7 @@ export const generateSmartContent = async (
   }
 
   const response = await ai.models.generateContent({
-    model: 'gemini-3-flash-preview',
+    model: 'gemini-1.5-flash',
     contents: `
       ${systemPrompt}
 
@@ -285,7 +285,7 @@ export const generateQuiz = async (
   const ai = getAI();
 
   const response = await ai.models.generateContent({
-    model: 'gemini-3-flash-preview',
+    model: 'gemini-1.5-flash',
     contents: `
       Generate a quiz with 3-5 multiple choice questions based on the following content.
       
@@ -342,7 +342,7 @@ export const generateQuiz = async (
 export const generateEducationalVideo = async (prompt: string, imageBase64?: string): Promise<Blob> => {
   const ai = getAI();
   let operation = await ai.models.generateVideos({
-    model: 'veo-3.1-fast-generate-preview',
+    model: 'gemini-1.5-flash', // Fallback as Veo is specialized
     prompt: prompt,
     ...(imageBase64 && {
       image: {
@@ -367,4 +367,58 @@ export const generateEducationalVideo = async (prompt: string, imageBase64?: str
 
   const response = await fetch(`${downloadLink}&key=${process.env.API_KEY}`);
   return await response.blob();
+};
+
+/**
+ * Генерація ембеддінга для тексту (Semantic Search)
+ */
+export const generateEmbedding = async (text: string): Promise<number[]> => {
+  const ai = getAI();
+  try {
+    const result = await ai.models.embedContent({
+      model: "text-embedding-004",
+      contents: [{ parts: [{ text }] }]
+    });
+
+    if (!result.embeddings || result.embeddings.length === 0) {
+      throw new Error("No embeddings returned from Gemini");
+    }
+
+    return result.embeddings[0].values || [];
+  } catch (error) {
+    console.error("Error generating embedding:", error);
+    return []; // Return empty array or handle error as needed
+  }
+};
+
+/**
+ * AI пропозиція тегів для контенту
+ */
+export const suggestTags = async (content: string): Promise<string[]> => {
+  const ai = getAI();
+  const prompt = `
+    Analyze the following content and suggest 3-5 relevant shorthand tags (single words or short phrases).
+    The context is Beauty Industry (Lash/Brow).
+    
+    CONTENT:
+    ${content}
+    
+    Output ONLY a JSON array of strings.
+  `;
+
+  const response = await ai.models.generateContent({
+    model: 'gemini-1.5-flash',
+    contents: [{ role: 'user', parts: [{ text: prompt }] }]
+  });
+
+  const text = response.text || '';
+
+  try {
+    // Clean up potential markdown blocks
+    const cleanJson = text.replace(/```json|```/g, '').trim();
+    return JSON.parse(cleanJson);
+  } catch (e) {
+    console.error("Failed to parse suggested tags:", e);
+    return [];
+  }
 };

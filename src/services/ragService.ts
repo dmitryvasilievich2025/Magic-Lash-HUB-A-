@@ -15,6 +15,7 @@ import {
     Timestamp,
 } from 'firebase/firestore';
 import { KnowledgeEntry, KnowledgeCategory } from '../types/rag';
+import { generateEmbedding } from './gemini';
 
 const KNOWLEDGE_COLLECTION = 'knowledgeBase';
 
@@ -26,12 +27,20 @@ export async function addKnowledgeEntry(
 ): Promise<string> {
     try {
         const now = new Date().toISOString();
+
+        // Generate embedding if content exists
+        let embedding: number[] | undefined;
+        if (entry.content.trim()) {
+            embedding = await generateEmbedding(entry.content);
+        }
+
         const entryWithTimestamps = {
             ...entry,
             metadata: {
                 ...entry.metadata,
                 uploadDate: now,
                 lastUpdated: now,
+                embedding: embedding || entry.metadata.embedding,
             },
         };
 
@@ -120,11 +129,18 @@ export async function updateKnowledgeEntry(
         const docRef = doc(db, KNOWLEDGE_COLLECTION, id);
         const now = new Date().toISOString();
 
+        // If content is being updated, regenerate embedding
+        let newEmbedding: number[] | undefined;
+        if (updates.content) {
+            newEmbedding = await generateEmbedding(updates.content);
+        }
+
         const updatesWithTimestamp = {
             ...updates,
             metadata: {
                 ...updates.metadata,
                 lastUpdated: now,
+                ...(newEmbedding && { embedding: newEmbedding }),
             },
         };
 
@@ -155,11 +171,16 @@ export async function deleteKnowledgeEntry(id: string): Promise<void> {
  */
 export async function searchKnowledge(
     searchQuery: string,
-    categories?: KnowledgeCategory[]
+    categories?: KnowledgeCategory[],
+    useSemantic: boolean = false
 ): Promise<KnowledgeEntry[]> {
     try {
         const allEntries = await getAllKnowledge();
         const lowerQuery = searchQuery.toLowerCase();
+
+        if (useSemantic && searchQuery.trim()) {
+            return await searchKnowledgeSemantic(searchQuery, allEntries, categories);
+        }
 
         return allEntries.filter((entry) => {
             // Category filter
@@ -182,6 +203,55 @@ export async function searchKnowledge(
         console.error('Error searching knowledge:', error);
         throw error;
     }
+}
+
+/**
+ * Semantic search implementation using embeddings and cosine similarity
+ */
+async function searchKnowledgeSemantic(
+    queryText: string,
+    entries: KnowledgeEntry[],
+    categories?: KnowledgeCategory[]
+): Promise<KnowledgeEntry[]> {
+    try {
+        const queryEmbedding = await generateEmbedding(queryText);
+        if (queryEmbedding.length === 0) return [];
+
+        const filteredEntries = categories && categories.length > 0
+            ? entries.filter(e => categories.includes(e.category))
+            : entries;
+
+        const scoredEntries = filteredEntries
+            .filter(e => e.metadata.embedding && e.metadata.embedding.length > 0)
+            .map(entry => ({
+                entry,
+                score: cosineSimilarity(queryEmbedding, entry.metadata.embedding!)
+            }))
+            .filter(item => item.score > 0.6) // Similarity threshold
+            .sort((a, b) => b.score - a.score);
+
+        return scoredEntries.map(item => item.entry);
+    } catch (error) {
+        console.error('Error in semantic search:', error);
+        return [];
+    }
+}
+
+/**
+ * Helper to calculate cosine similarity between two vectors
+ */
+function cosineSimilarity(v1: number[], v2: number[]): number {
+    if (v1.length !== v2.length) return 0;
+    let dotProduct = 0;
+    let norm1 = 0;
+    let norm2 = 0;
+    for (let i = 0; i < v1.length; i++) {
+        dotProduct += v1[i] * v2[i];
+        norm1 += v1[i] * v1[i];
+        norm2 += v2[i] * v2[i];
+    }
+    const similarity = dotProduct / (Math.sqrt(norm1) * Math.sqrt(norm2));
+    return isNaN(similarity) ? 0 : similarity;
 }
 
 /**
