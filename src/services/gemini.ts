@@ -118,8 +118,9 @@ export const generateCourseStructure = async (rawText: string): Promise<Section[
          - 'Тест' / 'Питання' / 'Quiz' -> 'quiz'
          - 'Завдання' / 'Домашня робота' / 'Вправа' / 'Homework' -> 'interaction'
          - 'Анімація' / 'Візуалізація' / 'Лекція' / 'Video' -> 'lecture'
-      4. Extract detailed summaries for 'description' fields.
-      5. If URLs are mentioned, put them in the 'media' field of the Step.
+      4. Extract detailed summaries for 'description' fields. Respond in the SAME LANGUAGE as the provided text.
+      5. For 'aiPrompt' (Visual Concept) and 'ragQuery' (Technical specifics), generate detailed prompts for video/image generation. THESE FIELDS MUST ALWAYS BE IN ENGLISH for maximum accuracy with generation models (translate as needed).
+      6. If URLs are mentioned, put them in the 'media' field of the Step.
       
       TEXT TO ANALYZE:
       ${rawText}
@@ -256,20 +257,24 @@ export const generateSmartContent = async (
     ragContext?: string;
     lang?: string;
   },
-  targetField: 'aiPrompt' | 'videoPrompt' | 'interactionPrompt'
+  targetField: 'description' | 'aiPrompt' | 'videoPrompt' | 'interactionPrompt' | 'ragQuery'
 ): Promise<string> => {
   const ai = getAI();
 
   let systemPrompt = '';
-  if (targetField === 'aiPrompt') {
+  if (targetField === 'description') {
     systemPrompt = "You are an educational content creator. Generate a detailed summary/description for a lesson step. Focus on theory, key concepts, and what the student will learn. Important: Use the provided RAG context as the primary source of technical truth.";
-  } else if (targetField === 'videoPrompt') {
+  } else if (targetField === 'aiPrompt' || targetField === 'videoPrompt') {
     systemPrompt = "You are a director for educational videos. Create a detailed visual script for a 1-minute video generation (using Veo). Describe the scene, camera angles (macro/close-up), lighting (studio/soft), and action. The subject is Beauty/Lash industry. Incorporate technical details from RAG context if available.";
+  } else if (targetField === 'ragQuery') {
+    systemPrompt = "You are a technical consultant in the Beauty/Lash industry. Generate concise, factual technical details for an educational visual. Focus on chemical processes, exact positions, or anatomical markers. Output ONLY bullet points of technical facts.";
   } else if (targetField === 'interactionPrompt') {
     systemPrompt = "You are configuring an AI Tutor persona (ARI). Write instructions for the AI on how to teach this specific step. Define what questions to ask the student, what to explain, and tone of voice (professional, encouraging). Base technical advice on RAG context.";
   }
 
   try {
+    const isEnglishTarget = targetField === 'aiPrompt' || targetField === 'videoPrompt' || targetField === 'ragQuery';
+
     const response = await ai.models.generateContent({
       model: 'gemini-2.0-flash-exp',
       contents: [{
@@ -287,7 +292,11 @@ export const generateSmartContent = async (
         ${context.ragContext || 'No specific database entries found. Use general industry standards.'}
 
         Generate the content for the '${targetField}' field. Output ONLY the generated text, no markdown or labels. 
-        CRITICAL: Your response MUST be in the same language as the 'Step' and 'Course' titles provided above. If the titles are in Turkish, respond in Turkish. If they are in Ukrainian, respond in Ukrainian.
+        
+        CRITICAL LANGUAGE RULE:
+        ${isEnglishTarget
+              ? "Your response MUST be in ENGLISH. Translate all input context into English for the prompt generation."
+              : `Your response MUST be in the same language as the 'Step' and 'Course' titles provided above (${context.lang || 'the input language'}).`}
       ` }]
       }]
     });

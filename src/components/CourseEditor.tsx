@@ -91,7 +91,7 @@ const CourseEditor: React.FC<Props> = ({ course, courses, onUpdate, onSave, onSe
       return () => clearInterval(interval);
    }, [isGeneratingVideo]);
 
-   const handleSmartAutofill = async (field: 'description' | 'aiPrompt' | 'videoPrompt' | 'interactionPrompt', targetLessonId?: string) => {
+   const handleSmartAutofill = async (field: 'description' | 'aiPrompt' | 'videoPrompt' | 'interactionPrompt' | 'ragQuery', targetLessonId?: string) => {
       setIsGeneratingField(field);
       try {
          // Fetch RAG context
@@ -115,7 +115,7 @@ const CourseEditor: React.FC<Props> = ({ course, courses, onUpdate, onSave, onSe
             lang: lang
          };
 
-         const content = await generateSmartContent(context, field === 'description' ? 'aiPrompt' : field as any);
+         const content = await generateSmartContent(context, field as any);
 
          if (targetLessonId) {
             updateLessonField('description', content);

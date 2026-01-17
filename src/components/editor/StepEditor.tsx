@@ -144,7 +144,10 @@ const StepEditor: React.FC<StepEditorProps> = ({
                                         />
                                     </div>
                                     <div className="space-y-2">
-                                        <label className="text-[9px] font-black uppercase text-gray-500 px-2 tracking-widest">Технічні деталі (ragQuery)</label>
+                                        <div className="flex items-center justify-between px-2">
+                                            <label className="text-[9px] font-black uppercase text-gray-500 tracking-widest">Технічні деталі (ragQuery)</label>
+                                            <button onClick={() => handleSmartAutofill('ragQuery')} className="text-[8px] font-black text-blue-400 uppercase">Auto</button>
+                                        </div>
                                         <textarea
                                             className="w-full bg-[#0A0C10] border border-[#1F232B] rounded-2xl p-4 text-xs text-gray-300 outline-none h-20 resize-none focus:border-blue-500/50 transition-all"
                                             value={activeStep.ragQuery || ''}
