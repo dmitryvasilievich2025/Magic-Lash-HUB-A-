@@ -2,6 +2,7 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { Plus, Database, Loader2 } from 'lucide-react';
 import { KnowledgeEntry, KnowledgeCategory } from '../../types/rag';
+import { Language } from '../../types';
 import {
     subscribeToKnowledge,
     deleteKnowledgeEntry,
@@ -15,7 +16,7 @@ import KnowledgeSearch from './KnowledgeSearch';
 import KnowledgeViewer from './KnowledgeViewer';
 
 interface Props {
-    lang: 'uk' | 'en';
+    lang: Language;
 }
 
 const KnowledgeBase: React.FC<Props> = ({ lang }) => {

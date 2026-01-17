@@ -22,6 +22,17 @@ const LessonEditor: React.FC<LessonEditorProps> = ({
 }) => {
     return (
         <div className="space-y-8 animate-in slide-in-from-top-2 duration-500">
+            <div className="space-y-3">
+                <label htmlFor="lesson-title" className="text-[10px] font-black uppercase text-gray-500 ml-2 tracking-widest">Назва уроку</label>
+                <input
+                    id="lesson-title"
+                    className="w-full text-4xl font-black bg-transparent border-none focus:ring-0 p-2 text-white outline-none border-b border-transparent focus:border-purple-500/30 transition-all"
+                    value={activeLesson.title}
+                    onChange={(e) => updateLessonField('title', e.target.value)}
+                    placeholder="Назва уроку"
+                />
+            </div>
+
             <div className="p-8 bg-[#12141C] border border-[#1F232B] rounded-[2.5rem] space-y-5 shadow-inner">
                 <div className="flex items-center justify-between px-2">
                     <label className="text-[10px] font-black uppercase text-gray-500 tracking-widest flex items-center gap-2">

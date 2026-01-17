@@ -313,3 +313,15 @@ export const subscribeToStudents = (callback: (students: Student[]) => void) => 
     console.error("Students Subscription Error:", error);
   });
 };
+export const subscribeToStudent = (studentId: string, callback: (student: Student | null) => void) => {
+  const docRef = doc(db, "students", studentId);
+  return onSnapshot(docRef, (snap) => {
+    if (snap.exists()) {
+      callback({ id: snap.id, ...snap.data() } as Student);
+    } else {
+      callback(null);
+    }
+  }, (error) => {
+    console.error("Student Profile Subscription Error:", error);
+  });
+};

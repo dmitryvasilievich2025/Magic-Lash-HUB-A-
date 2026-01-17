@@ -1,6 +1,6 @@
 
 export type UserRole = 'guest' | 'student' | 'specialist' | 'admin';
-export type Language = 'uk' | 'en';
+export type Language = 'uk' | 'en' | 'tr';
 
 export type TabType = 'showcase' | 'my-courses' | 'courses-admin' | 'finance' | 'ai-lab' | 'live-assistant' | 'guest-chat' | 'specialist-dashboard' | 'staff' | 'knowledge-base';
 
@@ -20,8 +20,10 @@ export interface Step {
   videoPrompt?: string;
   interactionPrompt?: string;
   ragQuery?: string;
-  media?: string;       // Video or Photo
+  media?: string;       // Video or Primary Photo
   thumbnail?: string;   // Cover image
+  gallery?: string[];   // Multi-photo/screenshot gallery
+  resourceUrls?: string[]; // Downloadable resources (PDF, etc)
   tags?: string[];      // New field for tags
 
   // Legacy single question fields (optional compatibility)

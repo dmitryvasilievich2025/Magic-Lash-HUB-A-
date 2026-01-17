@@ -2,10 +2,11 @@
 import React from 'react';
 import { Edit2, Trash2, Calendar, Tag, FileText, Music, Video, Youtube, ExternalLink, Download } from 'lucide-react';
 import { KnowledgeEntry, KnowledgeType } from '../../types/rag';
+import { Language } from '../../types';
 
 interface Props {
     entry: KnowledgeEntry;
-    lang: 'uk' | 'en';
+    lang: Language;
     onEdit: (entry: KnowledgeEntry) => void;
     onDelete: (id: string) => void;
     onView: (entry: KnowledgeEntry) => void;
@@ -25,24 +26,28 @@ const categoryColors: Record<string, string> = {
     employees: 'bg-violet-500/20 text-violet-400 border-violet-500/30',
 };
 
-const categoryLabels: Record<string, { uk: string; en: string }> = {
-    company: { uk: 'Компанія', en: 'Company' },
-    services: { uk: 'Послуги', en: 'Services' },
-    products: { uk: 'Продукти', en: 'Products' },
-    techniques: { uk: 'Техніки', en: 'Techniques' },
-    brands: { uk: 'Бренди', en: 'Brands' },
-    faq: { uk: 'FAQ', en: 'FAQ' },
-    prices: { uk: 'Ціни', en: 'Prices' },
-    clients: { uk: 'Клієнти', en: 'Clients' },
-    students: { uk: 'Студенти', en: 'Students' },
-    finance: { uk: 'Фінанси', en: 'Finance' },
-    employees: { uk: 'Співробітники', en: 'Employees' },
+const categoryLabels: Record<string, { uk: string; en: string; tr: string }> = {
+    company: { uk: 'Компанія', en: 'Company', tr: 'Şirket' },
+    services: { uk: 'Послуги', en: 'Services', tr: 'Hizmetler' },
+    products: { uk: 'Продукти', en: 'Products', tr: 'Ürünler' },
+    techniques: { uk: 'Техніки', en: 'Techniques', tr: 'Teknikler' },
+    brands: { uk: 'Бренди', en: 'Brands', tr: 'Markalar' },
+    faq: { uk: 'FAQ', en: 'FAQ', tr: 'SSS' },
+    prices: { uk: 'Ціни', en: 'Prices', tr: 'Fiyatlar' },
+    clients: { uk: 'Клієнти', en: 'Clients', tr: 'Müşteriler' },
+    students: { uk: 'Студенти', en: 'Students', tr: 'Öğrenciler' },
+    finance: { uk: 'Фінанси', en: 'Finance', tr: 'Finans' },
+    employees: { uk: 'Співробітники', en: 'Employees', tr: 'Çalışanlar' },
 };
 
 const KnowledgeItem: React.FC<Props> = ({ entry, lang, onEdit, onDelete, onView }) => {
     const formatDate = (dateString: string) => {
         const date = new Date(dateString);
-        return date.toLocaleDateString(lang === 'uk' ? 'uk-UA' : 'en-US', {
+        let locale = 'uk-UA';
+        if (lang === 'en') locale = 'en-US';
+        if (lang === 'tr') locale = 'tr-TR';
+
+        return date.toLocaleDateString(locale, {
             year: 'numeric',
             month: 'short',
             day: 'numeric',
@@ -94,7 +99,7 @@ const KnowledgeItem: React.FC<Props> = ({ entry, lang, onEdit, onDelete, onView 
                             className={`px-3 py-1 rounded-full text-[9px] font-black uppercase tracking-widest border ${categoryColors[entry.category] || 'bg-gray-500/20 text-gray-400 border-gray-500/30'
                                 }`}
                         >
-                            {categoryLabels[entry.category]?.[lang] || entry.category}
+                            {categoryLabels[entry.category]?.[lang as keyof typeof categoryLabels[string]] || entry.category}
                         </span>
                     </div>
                 </div>

@@ -50,18 +50,22 @@ const EditorHeader: React.FC<EditorHeaderProps> = ({
                             {course.isPublished ? 'Live' : 'Draft'}
                         </div>
                     </div>
+
                     <div className="relative">
-                        <div
-                            className="flex items-center gap-3 group cursor-pointer"
-                            onClick={() => setShowSelector(!showSelector)}
-                        >
+                        <div className="flex items-center gap-2">
                             <input
-                                className="text-2xl font-black bg-transparent border-none focus:ring-0 p-0 text-white outline-none placeholder-gray-800 w-full max-w-[400px] cursor-pointer pointer-events-none"
+                                className="text-2xl font-black bg-transparent border-none focus:ring-0 p-0 text-white outline-none placeholder-gray-800 w-full max-w-[400px] hover:border-b hover:border-white/10 transition-all"
                                 value={course.title}
-                                readOnly
-                                placeholder="Введіть назву..."
+                                onChange={(e) => onUpdateTitle(e.target.value)}
+                                placeholder="Введіть назву програми..."
                             />
-                            <ChevronDown size={20} className={`text-gray-500 transition-transform duration-300 ${showSelector ? 'rotate-180 text-purple-400' : ''} group-hover:text-purple-400`} />
+                            <button
+                                onClick={() => setShowSelector(!showSelector)}
+                                className="p-1 hover:bg-white/5 rounded-lg transition-all"
+                                title="Вибрати іншу програму"
+                            >
+                                <ChevronDown size={20} className={`text-gray-500 transition-transform duration-300 ${showSelector ? 'rotate-180 text-purple-400' : ''}`} />
+                            </button>
                         </div>
 
                         {showSelector && (
@@ -123,6 +127,7 @@ const EditorHeader: React.FC<EditorHeaderProps> = ({
                     </div>
                 </div>
             </div>
+
             <div className="flex gap-4">
                 <div className="flex bg-[#0A0C10] p-1.5 rounded-2xl border border-[#1F232B] mr-2">
                     <button onClick={() => setActiveTab('content')} className={`px-5 py-2 rounded-xl text-[10px] font-black uppercase transition-all flex items-center gap-2 ${activeTab === 'content' ? 'bg-white/5 text-white' : 'text-gray-500 hover:text-gray-300'}`}><AlignLeft size={14} /> Контент</button>

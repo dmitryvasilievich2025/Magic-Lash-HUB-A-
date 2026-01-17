@@ -6,6 +6,7 @@ import {
 import { Course, Step, Lesson, Section, Language, StaffMember } from '../types';
 import { generateEducationalVideo, generateSmartContent, generateCourseStructure } from '../services/gemini';
 import { uploadFile, deleteCourseFromDB } from '../services/firebase';
+import { searchKnowledge } from '../services/ragService';
 
 // New Modular Components
 import EditorHeader from './editor/EditorHeader';
@@ -25,6 +26,15 @@ interface Props {
 }
 
 const generateId = (prefix: string) => `${prefix}-${Date.now()}-${Math.random().toString(36).substr(2, 5)}`;
+
+const reorder = (list: any[], index: number, direction: 'up' | 'down') => {
+   const result = Array.from(list);
+   const newIndex = direction === 'up' ? index - 1 : index + 1;
+   if (newIndex < 0 || newIndex >= list.length) return list;
+   const [removed] = result.splice(index, 1);
+   result.splice(newIndex, 0, removed);
+   return result;
+};
 
 const CourseEditor: React.FC<Props> = ({ course, courses, onUpdate, onSave, onSetActiveCourse, lang, staff = [] }) => {
    const isExtension = course?.isExtensionCourse || false;
@@ -82,15 +92,29 @@ const CourseEditor: React.FC<Props> = ({ course, courses, onUpdate, onSave, onSe
    }, [isGeneratingVideo]);
 
    const handleSmartAutofill = async (field: 'description' | 'aiPrompt' | 'videoPrompt' | 'interactionPrompt', targetLessonId?: string) => {
-      const context = {
-         courseTitle: course.title,
-         lessonTitle: activeLesson?.title || '',
-         stepTitle: activeStep?.title || '',
-         existingContent: targetLessonId ? (activeLesson?.description || '') : ((currentEntity as any)[field] || '')
-      };
-
       setIsGeneratingField(field);
       try {
+         // Fetch RAG context
+         let ragContext = '';
+         const query = activeStep?.title || activeLesson?.title || course.title;
+         try {
+            const entries = await searchKnowledge(query, [], true);
+            if (entries.length > 0) {
+               ragContext = entries.slice(0, 3).map(e => `[${e.title}]: ${e.content}`).join('\n\n');
+            }
+         } catch (ragErr) {
+            console.error("RAG search error:", ragErr);
+         }
+
+         const context = {
+            courseTitle: course.title,
+            lessonTitle: activeLesson?.title || '',
+            stepTitle: activeStep?.title || '',
+            existingContent: targetLessonId ? (activeLesson?.description || '') : ((currentEntity as any)[field] || ''),
+            ragContext: ragContext,
+            lang: lang
+         };
+
          const content = await generateSmartContent(context, field === 'description' ? 'aiPrompt' : field as any);
 
          if (targetLessonId) {
@@ -98,8 +122,9 @@ const CourseEditor: React.FC<Props> = ({ course, courses, onUpdate, onSave, onSe
          } else {
             updateCurrentEntity(field, content);
          }
-      } catch (e) {
-         console.error(e);
+      } catch (e: any) {
+         console.error("Smart Fill Error:", e);
+         alert(`Помилка Smart Fill: ${e.message || 'Невідома помилка'}. Перевірте консоль розробника або API ліміти.`);
       } finally {
          setIsGeneratingField(null);
       }
@@ -111,7 +136,8 @@ const CourseEditor: React.FC<Props> = ({ course, courses, onUpdate, onSave, onSe
 
       setIsUploadingMedia(true);
       try {
-         const path = `courses/${course.id}/lessons/${activeLessonId}/media`;
+         const extension = file.name.includes('.') ? file.name.substring(file.name.lastIndexOf('.')) : '';
+         const path = `courses/${course.id}/lessons/${activeLessonId}/media${extension}`;
          const url = await uploadFile(file, path);
          updateLessonField('media', url);
       } catch (err) {
@@ -128,7 +154,8 @@ const CourseEditor: React.FC<Props> = ({ course, courses, onUpdate, onSave, onSe
 
       setIsUploadingStepMedia(true);
       try {
-         const path = `courses/${course.id}/steps/${activeStepId}/media`;
+         const extension = file.name.includes('.') ? file.name.substring(file.name.lastIndexOf('.')) : '';
+         const path = `courses/${course.id}/steps/${activeStepId}/media${extension}`;
          const url = await uploadFile(file, path);
          updateCurrentEntity('media', url);
       } catch (err) {
@@ -137,6 +164,35 @@ const CourseEditor: React.FC<Props> = ({ course, courses, onUpdate, onSave, onSe
       } finally {
          setIsUploadingStepMedia(false);
       }
+   };
+
+   const handleStepGalleryUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+      const files = e.target.files;
+      if (!files || files.length === 0 || !activeStepId) return;
+
+      setIsUploadingStepMedia(true);
+      try {
+         const newUrls: string[] = [];
+         for (let i = 0; i < files.length; i++) {
+            const file = files[i];
+            const path = `courses/${course.id}/steps/${activeStepId}/gallery/${Date.now()}_${file.name}`;
+            const url = await uploadFile(file, path);
+            newUrls.push(url);
+         }
+         const currentGallery = activeStep?.gallery || [];
+         updateCurrentEntity('gallery', [...currentGallery, ...newUrls]);
+      } catch (err) {
+         console.error(err);
+         alert("Помилка завантаження до галереї.");
+      } finally {
+         setIsUploadingStepMedia(false);
+      }
+   };
+
+   const handleRemoveStepGalleryItem = (index: number) => {
+      if (!activeStep?.gallery) return;
+      const updatedGallery = activeStep.gallery.filter((_, i) => i !== index);
+      updateCurrentEntity('gallery', updatedGallery);
    };
 
    const startRecording = async () => {
@@ -362,6 +418,12 @@ const CourseEditor: React.FC<Props> = ({ course, courses, onUpdate, onSave, onSe
                      onAddSection={() => onUpdate({ ...course, sections: [...(course?.sections || []), { id: generateId('sec'), title: 'Новий Модуль', lessons: [] }] })}
                      onAddLesson={handleAddLesson}
                      onAddStep={handleAddStep}
+                     onDeleteSection={handleDeleteSection}
+                     onDeleteLesson={handleDeleteLesson}
+                     onDeleteStep={handleDeleteStep}
+                     onMoveSection={handleMoveSection}
+                     onMoveLesson={handleMoveLesson}
+                     onMoveStep={handleMoveStep}
                   />
 
                   <div className="flex-1 p-12 overflow-y-auto custom-scrollbar relative z-0">
@@ -378,6 +440,12 @@ const CourseEditor: React.FC<Props> = ({ course, courses, onUpdate, onSave, onSe
                                  isGeneratingVideo={isGeneratingVideo}
                                  videoLoadingMessage={videoLoadingMessage}
                                  isVideo={isVideo}
+                                 handleStepMediaUpload={handleStepMediaUpload}
+                                 handleStepGalleryUpload={handleStepGalleryUpload}
+                                 handleRemoveStepGalleryItem={handleRemoveStepGalleryItem}
+                                 isUploadingMedia={isUploadingStepMedia}
+                                 courseTitle={course.title}
+                                 lessonTitle={activeLesson?.title || ''}
                               />
                            ) : activeLesson ? (
                               <LessonEditor
@@ -558,6 +626,89 @@ const CourseEditor: React.FC<Props> = ({ course, courses, onUpdate, onSave, onSe
       } finally {
          setIsGeneratingStructure(false);
       }
+   }
+
+   function handleDeleteSection(secId: string) {
+      const updated = course.sections.filter(s => s.id !== secId);
+      onUpdate({ ...course, sections: updated });
+      if (activeSectionId === secId) {
+         setActiveSectionId(updated[0]?.id || null);
+         setActiveLessonId(null);
+         setActiveStepId(null);
+      }
+   }
+
+   function handleDeleteLesson(secId: string, lId: string) {
+      const updated = course.sections.map(s => {
+         if (s.id === secId) {
+            return { ...s, lessons: s.lessons.filter(l => l.id !== lId) };
+         }
+         return s;
+      });
+      onUpdate({ ...course, sections: updated });
+      if (activeLessonId === lId) {
+         setActiveLessonId(null);
+         setActiveStepId(null);
+      }
+   }
+
+   function handleDeleteStep(secId: string, lId: string, stId: number) {
+      const updated = course.sections.map(s => {
+         if (s.id === secId) {
+            return {
+               ...s,
+               lessons: s.lessons.map(l => {
+                  if (l.id === lId) {
+                     return { ...l, steps: l.steps.filter(st => st.id !== stId) };
+                  }
+                  return l;
+               })
+            };
+         }
+         return s;
+      });
+      onUpdate({ ...course, sections: updated });
+      if (activeStepId === stId) {
+         setActiveStepId(null);
+      }
+   }
+
+   function handleMoveSection(secId: string, direction: 'up' | 'down') {
+      const index = course.sections.findIndex(s => s.id === secId);
+      const updated = reorder(course.sections, index, direction);
+      onUpdate({ ...course, sections: updated });
+   }
+
+   function handleMoveLesson(secId: string, lId: string, direction: 'up' | 'down') {
+      const updated = course.sections.map(s => {
+         if (s.id === secId) {
+            const index = s.lessons.findIndex(l => l.id === lId);
+            const lessons = reorder(s.lessons, index, direction);
+            return { ...s, lessons };
+         }
+         return s;
+      });
+      onUpdate({ ...course, sections: updated });
+   }
+
+   function handleMoveStep(secId: string, lId: string, stId: number, direction: 'up' | 'down') {
+      const updated = course.sections.map(s => {
+         if (s.id === secId) {
+            return {
+               ...s,
+               lessons: s.lessons.map(l => {
+                  if (l.id === lId) {
+                     const index = l.steps.findIndex(st => st.id === stId);
+                     const steps = reorder(l.steps, index, direction);
+                     return { ...l, steps };
+                  }
+                  return l;
+               })
+            };
+         }
+         return s;
+      });
+      onUpdate({ ...course, sections: updated });
    }
 };
 

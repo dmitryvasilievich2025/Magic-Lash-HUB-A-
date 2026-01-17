@@ -5,6 +5,8 @@ import {
    Target, Sparkles, ShieldCheck, ChevronRight,
    DollarSign, History, CreditCard, AlertCircle, User as UserIcon, Book, Settings
 } from 'lucide-react';
+import { Course, Invoice, Language, Student } from '../types';
+import StudentProfile from './StudentProfile';
 
 interface Props {
    student: Student | null;
@@ -22,13 +24,10 @@ const StudentDashboard: React.FC<Props> = ({ student, activeCourse, courses, inv
    const isExtension = activeCourse?.isExtensionCourse || false;
 
    const enrolledCourses = useMemo(() => {
-      // Get unique course titles from invoices where payment was made
       const myCourseTitles = new Set(invoices.map(i => i.course));
       return courses.filter(c => myCourseTitles.has(c.title));
    }, [courses, invoices]);
 
-   // If the currently active course is not in enrolled courses (and we have enrolled courses),
-   // automatically switch to the first enrolled one.
    useEffect(() => {
       if (enrolledCourses.length > 0) {
          const isEnrolledInActive = enrolledCourses.find(c => c.id === activeCourse?.id);
@@ -38,74 +37,76 @@ const StudentDashboard: React.FC<Props> = ({ student, activeCourse, courses, inv
       }
    }, [enrolledCourses, activeCourse, onSetActiveCourse]);
 
-   const t = useMemo(() => ({
-      uk: {
-         welcome: 'Привіт!',
-         subtitle: 'Твій шлях до майстерності в Magic Lash HUB',
-         stats: {
-            mastery: 'Рівень Майстерності',
-            rank: 'Silver Specialist',
-            hours: 'Годин практики',
-            certificates: 'Сертифікати'
+   const t = useMemo(() => {
+      const dict = {
+         uk: {
+            welcome: 'Привіт!',
+            subtitle: 'Твій шлях до майстерності в Magic Lash HUB',
+            stats: {
+               mastery: 'Рівень Майстерності',
+               rank: 'Silver Specialist',
+               hours: 'Годин практики',
+               certificates: 'Сертифікати'
+            },
+            activeTitle: 'Твій поточний фокус',
+            enrolledTitle: 'Мої напрямки',
+            noCourses: 'Ти ще не приєднався до жодного напрямку.',
+            explore: 'Перейти до Вітрини',
+            continue: 'Продовжити практику',
+            nextStep: 'Наступний крок',
+            featured: 'Рекомендовано для твого росту',
+            achievements: 'Твої досягнення',
+            viewAll: 'Дивитись всі',
+            tabs: { learning: 'Навчання', profile: 'Профіль', payments: 'Оплати' },
+            finance: {
+               title: 'Фінансовий розвиток',
+               total: 'Загальна вартість',
+               paid: 'Інвестовано',
+               debt: 'Залишок до сплати',
+               history: 'Історія транзакцій',
+               noPayments: 'Транзакцій ще не було',
+               status: 'Статус рахунку'
+            }
          },
-         activeTitle: 'Твій поточний фокус',
-         enrolledTitle: 'Мої напрямки',
-         noCourses: 'Ти ще не приєднався до жодного напрямку.',
-         explore: 'Перейти до Вітрини',
-         continue: 'Продовжити практику',
-         nextStep: 'Наступний крок',
-         featured: 'Рекомендовано для твого росту',
-         achievements: 'Твої досягнення',
-         viewAll: 'Дивитись всі',
-         tabs: { learning: 'Навчання', profile: 'Профіль', payments: 'Оплати' },
-         finance: {
-            title: 'Фінансовий розвиток',
-            total: 'Загальна вартість',
-            paid: 'Інвестовано',
-            debt: 'Залишок до сплати',
-            history: 'Історія транзакцій',
-            noPayments: 'Транзакцій ще не було',
-            status: 'Статус рахунку'
+         en: {
+            welcome: 'Hello!',
+            subtitle: 'Your path to mastery in Magic Lash HUB',
+            stats: {
+               mastery: 'Mastery Level',
+               rank: 'Silver Specialist',
+               hours: 'Practice Hours',
+               certificates: 'Certificates'
+            },
+            activeTitle: 'Your Current Focus',
+            enrolledTitle: 'My Enrolled Programs',
+            noCourses: 'You are not enrolled in any programs yet.',
+            explore: 'Go to Showcase',
+            continue: 'Continue Practice',
+            nextStep: 'Next Step',
+            featured: 'Featured for Your Growth',
+            achievements: 'Your Achievements',
+            viewAll: 'View All',
+            tabs: { learning: 'Learning', profile: 'Profile', payments: 'Payments' },
+            finance: {
+               title: 'Financial Growth',
+               total: 'Total Value',
+               paid: 'Invested',
+               debt: 'Remaining Balance',
+               history: 'Transaction History',
+               noPayments: 'No transactions yet',
+               status: 'Account Status'
+            }
          }
-      },
-      en: {
-         welcome: 'Hello!',
-         subtitle: 'Your path to mastery in Magic Lash HUB',
-         stats: {
-            mastery: 'Mastery Level',
-            rank: 'Silver Specialist',
-            hours: 'Practice Hours',
-            certificates: 'Certificates'
-         },
-         activeTitle: 'Your Current Focus',
-         enrolledTitle: 'My Enrolled Programs',
-         noCourses: 'You are not enrolled in any programs yet.',
-         explore: 'Go to Showcase',
-         continue: 'Continue Practice',
-         nextStep: 'Next Step',
-         featured: 'Featured for Your Growth',
-         achievements: 'Your Achievements',
-         viewAll: 'View All',
-         tabs: { learning: 'Learning', profile: 'Profile', payments: 'Payments' },
-         finance: {
-            title: 'Financial Growth',
-            total: 'Total Value',
-            paid: 'Invested',
-            debt: 'Remaining Balance',
-            history: 'Transaction History',
-            noPayments: 'No transactions yet',
-            status: 'Account Status'
-         }
-      }
-   }[lang]), [lang]);
+      };
+      return dict[lang as keyof typeof dict] || dict.uk;
+   }, [lang]);
 
-   // Розрахунок фінансової статистики студента
    const financeSummary = useMemo(() => {
-      const total = invoices.reduce((a, b) => a + b.total, 0);
-      const paid = invoices.reduce((a, b) => a + b.paid, 0);
+      const total = invoices.reduce((a, b: any) => a + b.total, 0);
+      const paid = invoices.reduce((a, b: any) => a + b.paid, 0);
       const debt = total - paid;
       const allPayments = invoices.flatMap(inv =>
-         inv.payments.map(p => ({ ...p, course: inv.course }))
+         inv.payments.map((p: any) => ({ ...p, course: inv.course }))
       ).sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
 
       return { total, paid, debt, allPayments };
@@ -142,18 +143,29 @@ const StudentDashboard: React.FC<Props> = ({ student, activeCourse, courses, inv
                ))}
             </div>
 
-            {activeTab === 'profile' && student && (
-               <StudentProfile
-                  student={student}
-                  lang={lang}
-                  onSave={onSaveProfile}
-                  onUploadAvatar={onUploadAvatar}
-               />
+            {activeTab === 'profile' && (
+               student ? (
+                  <StudentProfile
+                     student={student}
+                     lang={lang}
+                     onSave={onSaveProfile}
+                     onUploadAvatar={onUploadAvatar}
+                  />
+               ) : (
+                  <div className="py-20 text-center space-y-6 bg-[#12141C] rounded-[3.5rem] border border-white/5">
+                     <div className="w-20 h-20 bg-purple-500/10 rounded-3xl flex items-center justify-center text-purple-500 mx-auto">
+                        <UserIcon size={32} />
+                     </div>
+                     <div className="space-y-2">
+                        <h3 className="text-2xl font-black text-white uppercase">Профіль не знайдено</h3>
+                        <p className="text-gray-500 text-sm">Здається, ваш навчальний профіль ще не активовано. Спробуйте оновити сторінку або зверніться до підтримки.</p>
+                     </div>
+                  </div>
+               )
             )}
 
             {activeTab === 'learning' && (
                <>
-
                   {/* Header Section */}
                   <div className="relative p-12 rounded-[4rem] bg-gradient-to-br from-[#12141C] to-[#0A0C10] border border-white/5 shadow-2xl overflow-hidden group">
                      <div className="absolute top-0 right-0 w-[500px] h-[500px] bg-purple-600/5 blur-[120px] rounded-full -translate-y-1/2 translate-x-1/2 pointer-events-none" />
@@ -341,7 +353,7 @@ const StudentDashboard: React.FC<Props> = ({ student, activeCourse, courses, inv
                            <div className="flex-1 space-y-6 flex flex-col justify-center">
                               <div className="space-y-2">
                                  <div className="flex items-center gap-2 text-[9px] font-black uppercase tracking-widest text-purple-400">
-                                    <Sparkles size={12} /> {isExtension ? 'Extension Masterclass' : 'Lamination Protocol'}
+                                    <Star size={12} /> {isExtension ? 'Extension Masterclass' : 'Lamination Protocol'}
                                  </div>
                                  <h4 className="text-3xl font-black text-white uppercase tracking-tight leading-none">{activeCourse?.title || 'Magic Lash Practice'}</h4>
                               </div>
@@ -352,7 +364,7 @@ const StudentDashboard: React.FC<Props> = ({ student, activeCourse, courses, inv
                                     <span className="text-purple-400">68%</span>
                                  </div>
                                  <div className="w-full h-2 bg-[#0A0C10] rounded-full overflow-hidden border border-white/5">
-                                    <div className="h-full bg-gradient-to-r from-purple-600 to-indigo-500 rounded-full shadow-[0_0_12px_rgba(168,85,247,0.4)] transition-all duration-1000" style={{ width: '68%' }} />
+                                    <div className="h-full bg-gradient-to-r from-purple-600 to-indigo-500 rounded-full shadow-[0_0_12px_rgba(168,85,247,0.4)] transition-all duration-1000 w-[68%]" />
                                  </div>
                               </div>
 

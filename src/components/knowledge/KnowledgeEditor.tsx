@@ -3,12 +3,13 @@ import React, { useState, useRef, useEffect } from 'react';
 import { X, Save, Upload, FileText, Music, Video, Youtube, Loader2, Sparkles } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { KnowledgeEntry, KnowledgeCategory, KnowledgeType } from '../../types/rag';
+import { Language } from '../../types';
 import { uploadFile, generateFilePath } from '../../services/rag/storageService';
 import { processFile, fetchYouTubeTranscript } from '../../services/rag/contentProcessors';
 import { suggestTags } from '../../services/gemini';
 
 interface Props {
-    lang: 'uk' | 'en';
+    lang: Language;
     entry: KnowledgeEntry | null;
     onSave: (entry: Omit<KnowledgeEntry, 'id'>) => void;
     onCancel: () => void;
@@ -19,18 +20,18 @@ const categories: KnowledgeCategory[] = [
     'prices', 'clients', 'students', 'finance', 'employees',
 ];
 
-const categoryLabels: Record<KnowledgeCategory, { uk: string; en: string }> = {
-    company: { uk: 'Компанія', en: 'Company' },
-    services: { uk: 'Послуги', en: 'Services' },
-    products: { uk: 'Продукти', en: 'Products' },
-    techniques: { uk: 'Техніки', en: 'Techniques' },
-    brands: { uk: 'Бренди', en: 'Brands' },
-    faq: { uk: 'FAQ', en: 'FAQ' },
-    prices: { uk: 'Ціни', en: 'Prices' },
-    clients: { uk: 'Клієнти', en: 'Clients' },
-    students: { uk: 'Студенти', en: 'Students' },
-    finance: { uk: 'Фінанси', en: 'Finance' },
-    employees: { uk: 'Співробітники', en: 'Employees' },
+const categoryLabels: Record<KnowledgeCategory, { uk: string; en: string; tr: string }> = {
+    company: { uk: 'Компанія', en: 'Company', tr: 'Şirket' },
+    services: { uk: 'Послуги', en: 'Services', tr: 'Hizmetler' },
+    products: { uk: 'Продукти', en: 'Products', tr: 'Ürünler' },
+    techniques: { uk: 'Техніки', en: 'Techniques', tr: 'Teknikler' },
+    brands: { uk: 'Бренди', en: 'Brands', tr: 'Markalar' },
+    faq: { uk: 'FAQ', en: 'FAQ', tr: 'SSS' },
+    prices: { uk: 'Ціни', en: 'Prices', tr: 'Fiyatlar' },
+    clients: { uk: 'Клієнти', en: 'Clients', tr: 'Müşteriler' },
+    students: { uk: 'Студенти', en: 'Students', tr: 'Öğrenciler' },
+    finance: { uk: 'Фінанси', en: 'Finance', tr: 'Finans' },
+    employees: { uk: 'Співробітники', en: 'Employees', tr: 'Çalışanlar' },
 };
 
 const KnowledgeEditor: React.FC<Props> = ({ lang, entry, onSave, onCancel }) => {
@@ -56,32 +57,32 @@ const KnowledgeEditor: React.FC<Props> = ({ lang, entry, onSave, onCancel }) => 
     }, [uploadProgress]);
 
     const t = {
-        title: lang === 'uk' ? (entry ? 'Редагувати Запис' : 'Новий Запис') : (entry ? 'Edit Entry' : 'New Entry'),
-        titleLabel: lang === 'uk' ? 'Назва' : 'Title',
-        categoryLabel: lang === 'uk' ? 'Категорія' : 'Category',
-        typeLabel: lang === 'uk' ? 'Тип контенту' : 'Content Type',
-        contentLabel: lang === 'uk' ? 'Контент' : 'Content',
-        tagsLabel: lang === 'uk' ? 'Теги (через кому)' : 'Tags (comma separated)',
-        youtubeLabel: lang === 'uk' ? 'YouTube URL' : 'YouTube URL',
-        fileLabel: lang === 'uk' ? 'Файл' : 'File',
-        save: lang === 'uk' ? 'Зберегти' : 'Save',
-        cancel: lang === 'uk' ? 'Скасувати' : 'Cancel',
-        titlePlaceholder: lang === 'uk' ? 'Введіть назву...' : 'Enter title...',
-        contentPlaceholder: lang === 'uk' ? 'Введіть контент...' : 'Enter content...',
-        tagsPlaceholder: lang === 'uk' ? 'навчання, послуги, ціни' : 'training, services, prices',
+        title: lang === 'uk' ? (entry ? 'Редагувати Запис' : 'Новий Запис') : lang === 'tr' ? (entry ? 'Kaydı Düzenle' : 'Yeni Kayıt') : (entry ? 'Edit Entry' : 'New Entry'),
+        titleLabel: lang === 'uk' ? 'Назва' : lang === 'tr' ? 'Başlık' : 'Title',
+        categoryLabel: lang === 'uk' ? 'Категорія' : lang === 'tr' ? 'Kategori' : 'Category',
+        typeLabel: lang === 'uk' ? 'Тип контенту' : lang === 'tr' ? 'İçerik Türü' : 'Content Type',
+        contentLabel: lang === 'uk' ? 'Контент' : lang === 'tr' ? 'İçerik' : 'Content',
+        tagsLabel: lang === 'uk' ? 'Теги (через кому)' : lang === 'tr' ? 'Etiketler (virgülle ayırın)' : 'Tags (comma separated)',
+        youtubeLabel: lang === 'uk' ? 'YouTube URL' : lang === 'tr' ? 'YouTube URL' : 'YouTube URL',
+        fileLabel: lang === 'uk' ? 'Файл' : lang === 'tr' ? 'Dosya' : 'File',
+        save: lang === 'uk' ? 'Зберегти' : lang === 'tr' ? 'Kaydet' : 'Save',
+        cancel: lang === 'uk' ? 'Скасувати' : lang === 'tr' ? 'İptal' : 'Cancel',
+        titlePlaceholder: lang === 'uk' ? 'Введіть назву...' : lang === 'tr' ? 'Başlık girin...' : 'Enter title...',
+        contentPlaceholder: lang === 'uk' ? 'Введіть контент...' : lang === 'tr' ? 'İçerik girin...' : 'Enter content...',
+        tagsPlaceholder: lang === 'uk' ? 'навчання, послуги, ціни' : lang === 'tr' ? 'eğitim, hizmetler, fiyatlar' : 'training, services, prices',
         youtubePlaceholder: lang === 'uk' ? 'https://youtube.com/watch?v=...' : 'https://youtube.com/watch?v=...',
-        selectFile: lang === 'uk' ? 'Вибрати файл' : 'Select file',
-        dropFile: lang === 'uk' ? 'або перетягніть файл сюди' : 'or drag and drop file here',
-        processing: lang === 'uk' ? 'Обробка...' : 'Processing...',
-        aiSuggest: lang === 'uk' ? 'AI Підказка' : 'AI Suggest',
-        generatingEmbeddings: lang === 'uk' ? 'Створення векторного пошуку...' : 'Generating semantic index...',
+        selectFile: lang === 'uk' ? 'Вибрати файл' : lang === 'tr' ? 'Dosya seç' : 'Select file',
+        dropFile: lang === 'uk' ? 'або перетягніть файл сюди' : lang === 'tr' ? 'veya dosyayı buraya bırakın' : 'or drag and drop file here',
+        processing: lang === 'uk' ? 'Обробка...' : lang === 'tr' ? 'İşleniyor...' : 'Processing...',
+        aiSuggest: lang === 'uk' ? 'AI Підказка' : lang === 'tr' ? 'AI Önerisi' : 'AI Suggest',
+        generatingEmbeddings: lang === 'uk' ? 'Створення векторного пошуку...' : lang === 'tr' ? 'Anlamsal dizin oluşturuluyor...' : 'Generating semantic index...',
         types: {
-            text: lang === 'uk' ? 'Текст' : 'Text',
-            pdf: lang === 'uk' ? 'PDF' : 'PDF',
-            audio: lang === 'uk' ? 'Аудіо' : 'Audio',
-            video: lang === 'uk' ? 'Відео' : 'Video',
-            youtube: lang === 'uk' ? 'YouTube' : 'YouTube',
-            database_link: lang === 'uk' ? 'База Даних' : 'Database Link',
+            text: lang === 'uk' ? 'Текст' : lang === 'tr' ? 'Metin' : 'Text',
+            pdf: lang === 'uk' ? 'PDF' : lang === 'tr' ? 'PDF' : 'PDF',
+            audio: lang === 'uk' ? 'Аудіо' : lang === 'tr' ? 'Ses' : 'Audio',
+            video: lang === 'uk' ? 'Відео' : lang === 'tr' ? 'Video' : 'Video',
+            youtube: lang === 'uk' ? 'YouTube' : lang === 'tr' ? 'YouTube' : 'YouTube',
+            database_link: lang === 'uk' ? 'База Даних' : lang === 'tr' ? 'Veritabanı Bağlantısı' : 'Database Link',
         },
     };
 

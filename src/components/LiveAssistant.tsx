@@ -1,10 +1,10 @@
 
 import React, { useState, useRef, useEffect, useMemo } from 'react';
-import { Mic, MicOff, MessageCircle, Loader2, Zap, ArrowRight, GraduationCap, X, Video, ChevronLeft, ChevronRight, CheckCircle2, AlertTriangle, RefreshCw, Lock, PlayCircle, Sparkles, List, Film, HelpCircle, Star } from 'lucide-react';
+import { Mic, MicOff, MessageCircle, Loader2, Zap, ArrowRight, GraduationCap, X, Video, ChevronLeft, ChevronRight, CheckCircle2, AlertTriangle, RefreshCw, Lock, PlayCircle, Sparkles, List, Film, HelpCircle, Star, Layout } from 'lucide-react';
 import { GoogleGenAI, Modality, LiveServerMessage } from '@google/genai';
 import { motion } from 'framer-motion';
 import { encodeBase64, decodeBase64, decodeAudioData } from '../services/gemini';
-import { Course, Language, Step } from '../types';
+import { Course, Language, Step, QuizQuestion } from '../types';
 import { searchKnowledge } from '../services/ragService';
 import { KnowledgeEntry } from '../types/rag';
 
@@ -27,19 +27,42 @@ const LiveAssistant: React.FC<Props> = ({ activeCourse, studentName = 'Марі�
 
   const flatSteps = useMemo(() => {
     if (!activeCourse?.sections) return [];
-    let globalCounter = 1;
-    return activeCourse.sections.flatMap((section, secIdx) =>
-      section.lessons.flatMap((lesson, lesIdx) =>
-        lesson.steps.map((step, stepIdx) => ({
-          ...step,
-          globalId: globalCounter++,
-          sectionTitle: section.title,
-          lessonTitle: lesson.title,
-          isLast: false,
-          contextLabel: `Модуль ${secIdx + 1} • Урок ${lesIdx + 1}`
-        }))
-      )
-    ).map((step, idx, arr) => ({ ...step, isLast: idx === arr.length - 1 }));
+
+    const steps: any[] = [];
+    activeCourse.sections.forEach((section, secIdx) => {
+      section.lessons.forEach((lesson, lesIdx) => {
+        const contextLabel = `Модуль ${secIdx + 1} • Урок ${lesIdx + 1}`;
+
+        // Include Lesson Intro if it has content
+        if (lesson.description || lesson.media) {
+          steps.push({
+            ...lesson,
+            id: `intro-${lesson.id}`,
+            type: 'lecture',
+            isLessonIntro: true,
+            sectionTitle: section.title,
+            lessonTitle: lesson.title,
+            contextLabel
+          });
+        }
+
+        // Include Lesson Steps
+        lesson.steps.forEach((step) => {
+          steps.push({
+            ...step,
+            sectionTitle: section.title,
+            lessonTitle: lesson.title,
+            contextLabel
+          });
+        });
+      });
+    });
+
+    return steps.map((step, idx, arr) => ({
+      ...step,
+      globalId: idx + 1,
+      isLast: idx === arr.length - 1
+    }));
   }, [activeCourse]);
 
   const [currentStepIndex, setCurrentStepIndex] = useState(0);
@@ -167,7 +190,7 @@ const LiveAssistant: React.FC<Props> = ({ activeCourse, studentName = 'Марі�
         АНАЛІЗ РЕЗУЛЬТАТІВ:
         ${lastQuizScore !== undefined ? `Студент щойно склав тест на ${lastQuizScore}%. ${lastQuizScore < 90 ? 'Він засмучений, підтримай його і вкажи на важливість поточної теми для перездачі.' : 'Він молодець, похвали його конкретно за успіх!'}` : ''}
 
-        ПОТОЧНИЙ КРОК: "${currentStep.title}"
+        ПОТОЧНИЙ КРОК: "${currentStep.title}" ${currentStep.isLessonIntro ? '(ВСТУП ДО УРОКУ - дай загальний огляд)' : ''}
         ТЕХНІЧНІ ДЕТАЛІ: "${currentStep.ragQuery || 'Базовий огляд теми'}"
         ТЕОРЕТИЧНИЙ БАЗИС: "${currentStep.description || ''}"
 
@@ -262,7 +285,7 @@ const LiveAssistant: React.FC<Props> = ({ activeCourse, studentName = 'Марі�
   const handleQuizSubmit = () => {
     if (!currentStep?.quizQuestions) return;
     let correct = 0;
-    currentStep.quizQuestions.forEach(q => { if (quizAnswers[q.id] === q.correctOptionIndex) correct++; });
+    currentStep.quizQuestions.forEach((q: QuizQuestion) => { if (quizAnswers[q.id] === q.correctOptionIndex) correct++; });
     const score = (correct / currentStep.quizQuestions.length) * 100;
     setQuizScore(score);
     setQuizSubmitted(true);
@@ -275,6 +298,17 @@ const LiveAssistant: React.FC<Props> = ({ activeCourse, studentName = 'Марі�
   }, [currentStep, quizSubmitted, quizScore]);
 
   const handleClose = () => { if (isActive) stopSession(); if (onClose) onClose(); };
+
+  const isVideo = (url?: string): boolean => {
+    if (!url) return false;
+    const cleanUrl = url.split('?')[0].split('#')[0];
+    return /\.(mp4|webm|ogg)$/i.test(cleanUrl) ||
+      url.includes('youtube.com') ||
+      url.includes('youtu.be') ||
+      url.includes('vimeo.com') ||
+      url.startsWith('blob:') ||
+      (url.includes('firebasestorage') && url.toLowerCase().includes('video'));
+  };
 
   if (!currentStep) return null;
   const progressPercent = ((currentStepIndex + 1) / flatSteps.length) * 100;
@@ -351,7 +385,7 @@ const LiveAssistant: React.FC<Props> = ({ activeCourse, studentName = 'Марі�
               <button key={idx} onClick={() => handleJumpToStep(idx)} className={`w-full text-left p-3 rounded-xl border flex items-center gap-3 transition-all ${idx === currentStepIndex ? `bg-white/5 ${brandBorder} text-white` : 'bg-transparent border-transparent text-gray-500 hover:bg-white/5 hover:text-gray-300'}`}>
                 <div className={`w-6 h-6 rounded-full flex items-center justify-center text-[10px] font-bold border ${idx === currentStepIndex ? `${brandAccent} border-current` : 'border-gray-700 text-gray-700'}`}>{step.globalId}</div>
                 <div className="flex-1 min-w-0">
-                  <p className="text-[10px] font-bold truncate uppercase">{step.title}</p>
+                  <p className="text-[10px] font-bold truncate uppercase">{step.isLessonIntro ? `Вступ: ${step.title}` : step.title}</p>
                   <p className="text-[9px] opacity-60 flex items-center gap-1">{step.type === 'quiz' ? <HelpCircle size={8} /> : <Film size={8} />}{step.type === 'quiz' ? 'Тестування' : 'Відео-лекція'}</p>
                 </div>
                 {idx < currentStepIndex && <CheckCircle2 size={12} className="text-green-500" />}
@@ -373,10 +407,10 @@ const LiveAssistant: React.FC<Props> = ({ activeCourse, studentName = 'Марі�
                   <h3 className="text-3xl font-black text-white uppercase flex items-center gap-3"><Zap className={brandAccent} size={28} /> {currentStep.title}</h3>
                   {quizSubmitted && <div className={`px-6 py-3 rounded-2xl text-xs font-black uppercase tracking-widest border ${quizScore >= 90 ? 'bg-green-500/10 text-green-400 border-green-500/20' : 'bg-red-500/10 text-red-400 border-red-500/20'}`}>Результат: {quizScore.toFixed(0)}%</div>}
                 </div>
-                <div className="space-y-8">{currentStep.quizQuestions?.map((q, idx) => (
+                <div className="space-y-8">{currentStep.quizQuestions?.map((q: QuizQuestion, idx: number) => (
                   <div key={q.id} className="space-y-4">
                     <p className="text-base font-bold text-gray-200 flex gap-3"><span className="text-gray-600">{idx + 1}.</span> {q.question}</p>
-                    <div className="grid grid-cols-1 gap-3 pl-6">{q.options.map((opt, oIdx) => {
+                    <div className="grid grid-cols-1 gap-3 pl-6">{q.options.map((opt: string, oIdx: number) => {
                       const isSelected = quizAnswers[q.id] === oIdx;
                       const isCorrect = q.correctOptionIndex === oIdx;
                       let style = "bg-[#0A0C10] border-[#1F232B] text-gray-400 hover:border-gray-500";
@@ -403,11 +437,50 @@ const LiveAssistant: React.FC<Props> = ({ activeCourse, studentName = 'Марі�
             ) : (
               <div className="space-y-8">
                 <div className="w-full bg-black rounded-[2.5rem] border-4 border-[#1F232B] shadow-2xl overflow-hidden relative group aspect-video">
-                  {currentStep.media ? <video src={currentStep.media} className="w-full h-full object-contain bg-black" controls autoPlay muted playsInline /> : <div className="w-full h-full flex flex-col items-center justify-center text-gray-700 bg-[#050505]"><Video size={64} className="mb-4 opacity-30" /><span className="text-sm font-black uppercase tracking-widest opacity-50">Відео відсутнє</span></div>}
+                  {currentStep.media ? (
+                    currentStep.media.includes('youtube.com') || currentStep.media.includes('youtu.be') ? (
+                      <iframe
+                        src={`https://www.youtube.com/embed/${currentStep.media.includes('v=') ? currentStep.media.split('v=')[1].split('&')[0] : currentStep.media.split('/').pop()}`}
+                        className="w-full h-full border-none"
+                        title="Lesson Video"
+                        allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+                        allowFullScreen
+                      />
+                    ) : isVideo(currentStep.media) ? (
+                      <video src={currentStep.media} className="w-full h-full object-contain bg-black" controls autoPlay muted playsInline />
+                    ) : (
+                      <img src={currentStep.media} className="w-full h-full object-contain mx-auto" alt="Lesson Media" />
+                    )
+                  ) : (
+                    <div className="w-full h-full flex flex-col items-center justify-center text-gray-700 bg-[#050505]">
+                      <Video size={64} className="mb-4 opacity-30" />
+                      <span className="text-sm font-black uppercase tracking-widest opacity-50">Матеріал відсутній</span>
+                    </div>
+                  )}
                 </div>
+
+                {/* Step Gallery / Screenshots */}
+                {currentStep.gallery && currentStep.gallery.length > 0 && (
+                  <div className="space-y-4">
+                    <div className="flex items-center gap-3">
+                      <Layout size={16} className={brandAccent} />
+                      <h4 className="text-[10px] font-black uppercase tracking-widest text-gray-500">Додаткові матеріали та скріншоти</h4>
+                    </div>
+                    <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-4">
+                      {currentStep.gallery.map((url: string, idx: number) => (
+                        <div key={idx} className="aspect-square bg-[#12141C] rounded-2xl border border-[#1F232B] overflow-hidden group/gallery relative cursor-zoom-in">
+                          <img src={url} className="w-full h-full object-cover transition-transform group-hover/gallery:scale-110" alt={`Material ${idx + 1}`} />
+                          <div className="absolute inset-0 bg-black/40 opacity-0 group-hover/gallery:opacity-100 transition-opacity flex items-center justify-center">
+                            <Sparkles size={20} className="text-white" />
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
                 <div className="bg-[#12141C] p-8 md:p-10 rounded-[2.5rem] border border-[#1F232B] text-left shadow-lg">
                   <div className="flex items-center gap-3 mb-6 border-b border-[#1F232B] pb-6"><div className={`p-2 rounded-lg bg-[#0A0C10] border border-[#1F232B] ${brandAccent}`}><PlayCircle size={20} /></div><div><p className="text-[9px] font-black uppercase text-gray-500 tracking-widest">Матеріали Уроку</p><h4 className="text-lg font-black text-white uppercase">{currentStep.title}</h4></div></div>
-                  <div className="prose prose-invert prose-sm max-w-none text-gray-300 leading-relaxed font-medium">{currentStep.description?.split('\n').map((line, i) => <p key={i} className="mb-3">{line}</p>)}</div>
+                  <div className="prose prose-invert prose-sm max-w-none text-gray-300 leading-relaxed font-medium">{currentStep.description?.split('\n').map((line: string, i: number) => <p key={i} className="mb-3">{line}</p>)}</div>
                 </div>
               </div>
             )}

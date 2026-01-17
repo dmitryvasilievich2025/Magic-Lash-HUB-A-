@@ -23,7 +23,7 @@ import {
   syncUserProfile, registerWithEmail, loginWithEmail,
   loginAnonymously, subscribeToCourses, saveCourseToDB,
   subscribeToStaff, saveStaffMember, deleteStaffMember, uploadFile,
-  subscribeToStudents, saveStudent, deleteStudent
+  subscribeToStudents, saveStudent, deleteStudent, subscribeToStudent
 } from './services/firebase';
 import { User, Shield, UserPlus, Users } from 'lucide-react';
 
@@ -57,6 +57,7 @@ const App: React.FC = () => {
   const [activeCourseId, setActiveCourseId] = useState<string | null>(null);
   const [staff, setStaff] = useState<StaffMember[]>([]);
   const [students, setStudents] = useState<Student[]>([]);
+  const [activeStudent, setActiveStudent] = useState<Student | null>(null);
 
   // Effect 1: Core Authentication & Profile Sync
   useEffect(() => {
@@ -186,6 +187,18 @@ const App: React.FC = () => {
     }
   }, [role]);
 
+  // Effect 4: Subscribe to the current student's own record
+  useEffect(() => {
+    if (user?.uid) {
+      const unsubscribe = subscribeToStudent(user.uid, (studentData) => {
+        setActiveStudent(studentData);
+      });
+      return () => unsubscribe();
+    } else {
+      setActiveStudent(null);
+    }
+  }, [user]);
+
   const activeCourse = useMemo(() => {
     if (courses.length === 0) return undefined;
     if (activeCourseId) {
@@ -305,12 +318,12 @@ const App: React.FC = () => {
           {activeTab === 'my-courses' && role === 'student' && (
             <StudentDashboard
               lang={language}
-              student={students.find(s => s.id === user?.uid) || null}
+              student={activeStudent}
               activeCourse={activeCourse}
               courses={courses}
               invoices={invoices}
               onSetActiveCourse={setActiveCourseId}
-              onSaveProfile={saveStudent}
+              onSaveProfile={async (updated: Student) => { await saveStudent(updated); }}
               onUploadAvatar={async (file: File) => uploadFile(file, `students/${user?.uid}/avatar_${Date.now()}`)}
             />
           )}
@@ -337,7 +350,7 @@ const App: React.FC = () => {
               onUploadAvatar={async (file: File) => uploadFile(file, `staff/${Date.now()}`)}
             />
           )}
-          {activeTab === 'live-assistant' && role !== 'guest' && <LiveAssistant lang={language} activeCourse={activeCourse || undefined} studentName={user?.displayName} />}
+          {activeTab === 'live-assistant' && role !== 'guest' && <LiveAssistant lang={language as 'uk' | 'en'} activeCourse={activeCourse || undefined} studentName={user?.displayName} />}
           {activeTab === 'guest-chat' && <GuestChat lang={language} courses={courses} onPurchase={saveInvoiceToDB} onNavigate={setActiveTab} />}
         </div>
       </main>

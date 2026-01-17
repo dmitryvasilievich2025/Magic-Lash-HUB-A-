@@ -2,9 +2,10 @@
 import React from 'react';
 import { X, FileText, Music, Video, Youtube, Download, ExternalLink, Calendar, Tag, Clock } from 'lucide-react';
 import { KnowledgeEntry, KnowledgeType } from '../../types/rag';
+import { Language } from '../../types';
 
 interface Props {
-    lang: 'uk' | 'en';
+    lang: Language;
     entry: KnowledgeEntry;
     onClose: () => void;
 }
@@ -12,7 +13,11 @@ interface Props {
 const KnowledgeViewer: React.FC<Props> = ({ lang, entry, onClose }) => {
     const formatDate = (dateString: string) => {
         const date = new Date(dateString);
-        return date.toLocaleDateString(lang === 'uk' ? 'uk-UA' : 'en-US', {
+        let locale = 'uk-UA';
+        if (lang === 'en') locale = 'en-US';
+        if (lang === 'tr') locale = 'tr-TR';
+
+        return date.toLocaleDateString(locale, {
             year: 'numeric',
             month: 'long',
             day: 'numeric',
@@ -90,14 +95,14 @@ const KnowledgeViewer: React.FC<Props> = ({ lang, entry, onClose }) => {
     };
 
     const t = {
-        title: lang === 'uk' ? 'Перегляд Запису' : 'View Entry',
-        content: lang === 'uk' ? 'Текст / Транскрипція' : 'Text / Transcript',
-        meta: lang === 'uk' ? 'Метадані' : 'Metadata',
-        tags: lang === 'uk' ? 'Теги' : 'Tags',
-        lastUpdated: lang === 'uk' ? 'Останнє оновлення' : 'Last Updated',
-        fileName: lang === 'uk' ? 'Назва файлу' : 'File Name',
-        download: lang === 'uk' ? 'Завантажити оригінал' : 'Download Original',
-        close: lang === 'uk' ? 'Закрити' : 'Close',
+        title: lang === 'uk' ? 'Перегляд Запису' : lang === 'tr' ? 'Kaydı Görüntüle' : 'View Entry',
+        content: lang === 'uk' ? 'Текст / Транскрипція' : lang === 'tr' ? 'Metin / Transkript' : 'Text / Transcript',
+        meta: lang === 'uk' ? 'Метадані' : lang === 'tr' ? 'Meta Veriler' : 'Metadata',
+        tags: lang === 'uk' ? 'Теги' : lang === 'tr' ? 'Etiketler' : 'Tags',
+        lastUpdated: lang === 'uk' ? 'Останнє оновлення' : lang === 'tr' ? 'Son Güncelleme' : 'Last Updated',
+        fileName: lang === 'uk' ? 'Назва файлу' : lang === 'tr' ? 'Dosya Adı' : 'File Name',
+        download: lang === 'uk' ? 'Завантажити оригінал' : lang === 'tr' ? 'Orijinali İndir' : 'Download Original',
+        close: lang === 'uk' ? 'Закрити' : lang === 'tr' ? 'Kapat' : 'Close',
     };
 
     return (

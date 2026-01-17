@@ -1,10 +1,10 @@
-
 import React, { useState, useEffect } from 'react';
 import { Search, X, Filter, Sparkles } from 'lucide-react';
 import { KnowledgeCategory } from '../../types/rag';
+import { Language } from '../../types';
 
 interface Props {
-    lang: 'uk' | 'en';
+    lang: Language;
     searchQuery: string;
     setSearchQuery: (query: string) => void;
     selectedCategories: KnowledgeCategory[];
@@ -27,18 +27,18 @@ const categories: KnowledgeCategory[] = [
     'employees',
 ];
 
-const categoryLabels: Record<KnowledgeCategory, { uk: string; en: string }> = {
-    company: { uk: 'Компанія', en: 'Company' },
-    services: { uk: 'Послуги', en: 'Services' },
-    products: { uk: 'Продукти', en: 'Products' },
-    techniques: { uk: 'Техніки', en: 'Techniques' },
-    brands: { uk: 'Бренди', en: 'Brands' },
-    faq: { uk: 'FAQ', en: 'FAQ' },
-    prices: { uk: 'Ціни', en: 'Prices' },
-    clients: { uk: 'Клієнти', en: 'Clients' },
-    students: { uk: 'Студенти', en: 'Students' },
-    finance: { uk: 'Фінанси', en: 'Finance' },
-    employees: { uk: 'Співробітники', en: 'Employees' },
+const categoryLabels: Record<KnowledgeCategory, { uk: string; en: string; tr: string }> = {
+    company: { uk: 'Компанія', en: 'Company', tr: 'Şirket' },
+    services: { uk: 'Послуги', en: 'Services', tr: 'Hizmetler' },
+    products: { uk: 'Продукти', en: 'Products', tr: 'Ürünler' },
+    techniques: { uk: 'Техніки', en: 'Techniques', tr: 'Teknikler' },
+    brands: { uk: 'Бренди', en: 'Brands', tr: 'Markalar' },
+    faq: { uk: 'FAQ', en: 'FAQ', tr: 'SSS' },
+    prices: { uk: 'Ціни', en: 'Prices', tr: 'Fiyatlar' },
+    clients: { uk: 'Клієнти', en: 'Clients', tr: 'Müşteriler' },
+    students: { uk: 'Студенти', en: 'Students', tr: 'Öğrenciler' },
+    finance: { uk: 'Фінанси', en: 'Finance', tr: 'Finans' },
+    employees: { uk: 'Співробітники', en: 'Employees', tr: 'Çalışanlar' },
 };
 
 const KnowledgeSearch: React.FC<Props> = ({
@@ -76,11 +76,11 @@ const KnowledgeSearch: React.FC<Props> = ({
     };
 
     const t = {
-        search: lang === 'uk' ? 'Пошук...' : 'Search...',
-        filter: lang === 'uk' ? 'Фільтр' : 'Filter',
-        clearAll: lang === 'uk' ? 'Очистити все' : 'Clear all',
-        semanticSearch: lang === 'uk' ? 'AI Пошук' : 'AI Search',
-        semanticTooltip: lang === 'uk' ? 'Пошук за сенсом (AI)' : 'Semantic search (AI)',
+        search: lang === 'uk' ? 'Пошук...' : lang === 'tr' ? 'Ara...' : 'Search...',
+        filter: lang === 'uk' ? 'Фільтр' : lang === 'tr' ? 'Filtre' : 'Filter',
+        clearAll: lang === 'uk' ? 'Очистити все' : lang === 'tr' ? 'Temizle' : 'Clear all',
+        semanticSearch: lang === 'uk' ? 'AI Пошук' : lang === 'tr' ? 'AI Arama' : 'AI Search',
+        semanticTooltip: lang === 'uk' ? 'Пошук за сенсом (AI)' : lang === 'tr' ? 'Anlamsal arama (AI)' : 'Semantic search (AI)',
     };
 
     return (
@@ -151,7 +151,7 @@ const KnowledgeSearch: React.FC<Props> = ({
                                     : 'bg-[#12141C] text-gray-500 border border-[#1F232B] hover:border-white/10'
                                     }`}
                             >
-                                {categoryLabels[category][lang]}
+                                {categoryLabels[category][lang as keyof typeof categoryLabels[KnowledgeCategory]] || categoryLabels[category].uk}
                             </button>
                         ))}
                     </div>

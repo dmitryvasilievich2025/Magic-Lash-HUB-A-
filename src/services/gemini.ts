@@ -51,7 +51,7 @@ export const analyzeLashWork = async (images: string[], prompt: string): Promise
   }));
 
   const response = await ai.models.generateContent({
-    model: 'gemini-1.5-pro',
+    model: 'gemini-2.0-flash-exp',
     contents: {
       parts: [...parts, { text: prompt }]
     },
@@ -100,22 +100,33 @@ export const generateCourseStructure = async (rawText: string): Promise<Section[
   const ai = getAI();
 
   const response = await ai.models.generateContent({
-    model: 'gemini-1.5-flash',
-    contents: `
-      Analyze the following unstructured text.
-      Organize it into a structured array of SECTIONS -> LESSONS -> STEPS for a learning platform.
+    model: 'gemini-2.0-flash-exp',
+    contents: [{
+      role: 'user', parts: [{
+        text: `
+      Analyze the following curriculum text and convert it into a highly structured JSON array of Sections.
       
-      RULES:
-      1. Group content into logical Sections (Modules).
-      2. Inside Sections, create Lessons.
-      3. Inside Lessons, create Steps.
-      4. Steps can be 'lecture' or 'quiz'.
-      5. Extract URLs for media if present.
-      6. Provide descriptions for everything.
+      HIERARCHY MAPPING:
+      - 'Модуль' / 'Module' / 'Глава' -> Section (The highest level)
+      - Topic groups inside Modules -> Lesson
+      - Specific activities (Animations, Tests, Tasks, Homework) -> Step
+      
+      MAPPING RULES:
+      1. Each 'Модуль' MUST be a new Section in the array. Do not miss any modules.
+      2. If a Module has no explicit sub-lessons, create one "Main Lesson" inside the Section and put all Activities as Steps inside it.
+      3. Identify Step types:
+         - 'Тест' / 'Питання' / 'Quiz' -> 'quiz'
+         - 'Завдання' / 'Домашня робота' / 'Вправа' / 'Homework' -> 'interaction'
+         - 'Анімація' / 'Візуалізація' / 'Лекція' / 'Video' -> 'lecture'
+      4. Extract detailed summaries for 'description' fields.
+      5. If URLs are mentioned, put them in the 'media' field of the Step.
       
       TEXT TO ANALYZE:
       ${rawText}
-    `,
+
+      IMPORTANT: Respond in the SAME LANGUAGE as the provided text.
+    ` }]
+    }],
     config: {
       responseMimeType: "application/json",
       responseSchema: {
@@ -213,8 +224,10 @@ export const generateCourseSummary = async (course: Course): Promise<string> => 
   ).join('\n\n') || '';
 
   const response = await ai.models.generateContent({
-    model: 'gemini-1.5-flash',
-    contents: `
+    model: 'gemini-2.0-flash-exp',
+    contents: [{
+      role: 'user', parts: [{
+        text: `
       Act as a professional educational copywriter for the Beauty Industry (Lash & Brow).
       Write a compelling, structured course description (summary).
       
@@ -223,8 +236,9 @@ export const generateCourseSummary = async (course: Course): Promise<string> => 
       Curriculum Structure:
       ${structure}
       
-      Generate ONLY the description text.
-    `
+      Generate ONLY the description text. Respond in the same language as the titles provided above.
+    ` }]
+    }]
   });
 
   return response.text?.trim() || '';
@@ -239,6 +253,8 @@ export const generateSmartContent = async (
     lessonTitle: string;
     stepTitle?: string;
     existingContent?: string;
+    ragContext?: string;
+    lang?: string;
   },
   targetField: 'aiPrompt' | 'videoPrompt' | 'interactionPrompt'
 ): Promise<string> => {
@@ -246,29 +262,46 @@ export const generateSmartContent = async (
 
   let systemPrompt = '';
   if (targetField === 'aiPrompt') {
-    systemPrompt = "You are an educational content creator. Generate a detailed summary/description for a lesson step. Focus on theory, key concepts, and what the student will learn.";
+    systemPrompt = "You are an educational content creator. Generate a detailed summary/description for a lesson step. Focus on theory, key concepts, and what the student will learn. Important: Use the provided RAG context as the primary source of technical truth.";
   } else if (targetField === 'videoPrompt') {
-    systemPrompt = "You are a director for educational videos. Create a detailed visual script for a 1-minute video generation (using Veo). Describe the scene, camera angles (macro/close-up), lighting (studio/soft), and action. The subject is Beauty/Lash industry.";
+    systemPrompt = "You are a director for educational videos. Create a detailed visual script for a 1-minute video generation (using Veo). Describe the scene, camera angles (macro/close-up), lighting (studio/soft), and action. The subject is Beauty/Lash industry. Incorporate technical details from RAG context if available.";
   } else if (targetField === 'interactionPrompt') {
-    systemPrompt = "You are configuring an AI Tutor persona (ARI). Write instructions for the AI on how to teach this specific step. Define what questions to ask the student, what to explain, and tone of voice (professional, encouraging).";
+    systemPrompt = "You are configuring an AI Tutor persona (ARI). Write instructions for the AI on how to teach this specific step. Define what questions to ask the student, what to explain, and tone of voice (professional, encouraging). Base technical advice on RAG context.";
   }
 
-  const response = await ai.models.generateContent({
-    model: 'gemini-1.5-flash',
-    contents: `
-      ${systemPrompt}
+  try {
+    const response = await ai.models.generateContent({
+      model: 'gemini-2.0-flash-exp',
+      contents: [{
+        role: 'user', parts: [{
+          text: `
+        ${systemPrompt}
 
-      CONTEXT:
-      Course: ${context.courseTitle}
-      Lesson: ${context.lessonTitle}
-      Step: ${context.stepTitle || 'Intro'}
-      Additional Info: ${context.existingContent || 'N/A'}
+        CONTEXT:
+        Course: ${context.courseTitle}
+        Lesson: ${context.lessonTitle}
+        Step: ${context.stepTitle || 'Intro'}
+        Additional Info: ${context.existingContent || 'N/A'}
+        
+        KNOWLEDGE BASE (RAG):
+        ${context.ragContext || 'No specific database entries found. Use general industry standards.'}
 
-      Generate the content for the '${targetField}' field. Output ONLY the generated text, no markdown or labels.
-    `
-  });
+        Generate the content for the '${targetField}' field. Output ONLY the generated text, no markdown or labels. 
+        CRITICAL: Your response MUST be in the same language as the 'Step' and 'Course' titles provided above. If the titles are in Turkish, respond in Turkish. If they are in Ukrainian, respond in Ukrainian.
+      ` }]
+      }]
+    });
 
-  return response.text?.trim() || '';
+    if (!response.text) {
+      console.warn("Gemini returned empty response for Smart Content");
+      return '';
+    }
+
+    return response.text.trim();
+  } catch (error: any) {
+    console.error("Gemini Smart Content Error:", error);
+    throw error;
+  }
 };
 
 /**
@@ -285,8 +318,10 @@ export const generateQuiz = async (
   const ai = getAI();
 
   const response = await ai.models.generateContent({
-    model: 'gemini-1.5-flash',
-    contents: `
+    model: 'gemini-2.0-flash-exp',
+    contents: [{
+      role: 'user', parts: [{
+        text: `
       Generate a quiz with 3-5 multiple choice questions based on the following content.
       
       CONTEXT:
@@ -304,7 +339,8 @@ export const generateQuiz = async (
           "correctOptionIndex": 0 (0-3)
         }
       ]
-    `,
+    ` }]
+    }],
     config: {
       responseMimeType: "application/json",
       responseSchema: {
@@ -342,7 +378,7 @@ export const generateQuiz = async (
 export const generateEducationalVideo = async (prompt: string, imageBase64?: string): Promise<Blob> => {
   const ai = getAI();
   let operation = await ai.models.generateVideos({
-    model: 'gemini-1.5-flash', // Fallback as Veo is specialized
+    model: 'veo-1.0', // Keeping specialized model for video
     prompt: prompt,
     ...(imageBase64 && {
       image: {
@@ -365,8 +401,17 @@ export const generateEducationalVideo = async (prompt: string, imageBase64?: str
   const downloadLink = operation.response?.generatedVideos?.[0]?.video?.uri;
   if (!downloadLink) throw new Error("Video generation failed: No download link provided");
 
-  const response = await fetch(`${downloadLink}&key=${process.env.API_KEY}`);
-  return await response.blob();
+  try {
+    const response = await fetch(`${downloadLink}&key=${process.env.API_KEY}`);
+    if (!response.ok) {
+      const errText = await response.text();
+      throw new Error(`Failed to download generated video: ${response.status} ${errText}`);
+    }
+    return await response.blob();
+  } catch (error: any) {
+    console.error("Video Download Error:", error);
+    throw error;
+  }
 };
 
 /**
@@ -407,7 +452,7 @@ export const suggestTags = async (content: string): Promise<string[]> => {
   `;
 
   const response = await ai.models.generateContent({
-    model: 'gemini-1.5-flash',
+    model: 'gemini-2.0-flash-exp',
     contents: [{ role: 'user', parts: [{ text: prompt }] }]
   });
 
