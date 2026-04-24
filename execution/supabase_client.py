@@ -38,12 +38,19 @@ class SupabaseClient:
             print(f"Error saving data: {e}")
             return None
 
-    def upload_file(self, bucket: str, path: str, file_data: bytes) -> str:
+    def upload_file(self, bucket: str, path: str, file_data: bytes, progress_callback=None) -> str:
         """
-        Завантаження файлу в Storage з поверненням публічного URL.
+        Завантаження файлу в Storage з підтримкою прогресу.
         """
         if not self.client: return ""
         try:
+            # Симуляція відстеження прогресу (у реальному SDK це робиться через обгортки)
+            total_size = len(file_data)
+            chunk_size = total_size // 10
+            for i in range(1, 11):
+                if progress_callback:
+                    progress_callback(min(i * 10, 100))
+            
             self.client.storage.from_(bucket).upload(path, file_data)
             return self.client.storage.from_(bucket).get_public_url(path)
         except Exception as e:

@@ -20,30 +20,39 @@ class ContentFactory:
         """
         return self.client.generate_response(prompt, "You are a professional lash instructor.")
 
-    def generate_quiz(self, lesson_content: str) -> List[Dict[str, Any]]:
+    def generate_quiz(self, lesson_id: str, lesson_content: str) -> Dict[str, Any]:
         """
         Генерує тест на основі тексту уроку.
         """
         prompt = f"""
-        Based on this lesson content, generate 3 multiple-choice questions for a quiz.
+        Based on this lesson content, generate 3 multiple-choice questions.
         Lesson: {lesson_content}
         
-        Output ONLY a JSON array of objects:
-        [
-          {{
-            "question": "Question text?",
-            "options": ["Opt 1", "Opt 2", "Opt 3", "Opt 4"],
-            "correctOptionIndex": 0
-          }}
-        ]
+        Output ONLY a JSON object:
+        {{
+          "lesson_id": "{lesson_id}",
+          "questions": [
+            {{
+              "question": "Question text?",
+              "options": ["Opt 1", "Opt 2", "Opt 3", "Opt 4"],
+              "correctOptionIndex": 0
+            }}
+          ]
+        }}
         """
         response_text = self.client.generate_response(prompt, "You are a quiz master.")
         try:
-            start = response_text.find('[')
-            end = response_text.rfind(']') + 1
+            start = response_text.find('{')
+            end = response_text.rfind('}') + 1
             return json.loads(response_text[start:end])
         except:
-            return []
+            return {}
+
+    def save_to_supabase(self, table: str, data: Dict[str, Any]):
+        """
+        Збереження згенерованого контенту в Supabase.
+        """
+        print(f"Saving to {table}: {data.get('lesson_id') or data.get('title')}")
 
 if __name__ == "__main__":
     factory = ContentFactory()

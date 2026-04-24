@@ -1,0 +1,33 @@
+{
+  "hub_name": "AI Tech HUB",
+  "version": "1.0.0",
+  "core_intelligence": "ARI",
+  "directives": [
+    "ari_persona.md",
+    "hub_configuration.md",
+    "data_management_skill.md",
+    "ai_audit_skill.md",
+    "content_generation_skill.md",
+    "student_experience_skill.md",
+    "virtual_avatar_skill.md",
+    "media_upload_skill.md",
+    "analytics_trends_skill.md",
+    "history_archive_skill.md"
+  ],
+  "execution_tools": [
+    "gemini_client.py",
+    "firebase_client.py",
+    "supabase_client.py",
+    "image_analyzer.py",
+    "content_factory.py",
+    "progress_tracker.py",
+    "voice_avatar_logic.py",
+    "analytics_engine.py"
+  ],
+  "supported_platforms": ["Lash HUB", "Academy HUB", "Business HUB"],
+  "infrastructure": {
+    "primary_db": "Supabase",
+    "secondary_db": "Firebase",
+    "ai_models": ["gemini-2.5-flash", "gemini-3.1-flash-live"]
+  }
+}

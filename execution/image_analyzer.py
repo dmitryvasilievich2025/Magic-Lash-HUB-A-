@@ -19,30 +19,41 @@ class ImageAnalyzer:
         encoded_image = base64.b64encode(image_data).decode('utf-8')
         
         prompt = """
-        Analyze this eyelash extension work.
-        Focus on:
-        1. Lash Angles (check for consistency).
-        2. Spacing from the eyelid.
-        3. Stickies (stuck lashes).
-        4. Symmetry.
+        SYSTEM: You are a high-precision AI Lash Audit Scanner. 
+        Focus EXCLUSIVELY on the GEOMETRY of the eyelash row.
+        
+        CRITERIA:
+        1. Lash Angles: Find lashes that tilt away from the ideal central axis.
+        2. Spacing: Detect uneven gaps or missed spots (Gaps).
+        3. Stickies: Identify clumped/stuck lashes.
+        4. Symmetry: Check mirroring between left and right eyes.
 
-        Output ONLY a JSON object in this format:
+        OUTPUT FORMAT:
+        Output ONLY a JSON object:
         {
-          "score": 85,
-          "strengths": ["Good inner corners"],
-          "errors": [
+          "score": 0-100,
+          "strengths": ["list of strengths"],
+          "annotations": [
             {
               "type": "angle",
-              "coord": {"x": 150, "y": 200},
-              "description": "Incorrect tilt angle"
+              "label": "Похибка кута",
+              "points": {"start": {"x": 10, "y": 20}, "end": {"x": 15, "y": 40}},
+              "description": "Deviation from axis"
+            },
+            {
+              "type": "gap",
+              "label": "Пропуск",
+              "coord": {"x": 300, "y": 250},
+              "description": "Needs more volume here"
             },
             {
               "type": "sticky",
-              "coord": {"x": 300, "y": 250},
-              "description": "Visible sticky lashes"
+              "label": "Склейка",
+              "coord": {"x": 400, "y": 100},
+              "description": "Lashes are stuck together"
             }
           ],
-          "summary": "Overall good, but watch the outer corners."
+          "summary": "Professional brief summary in Ukrainian."
         }
         """
 
