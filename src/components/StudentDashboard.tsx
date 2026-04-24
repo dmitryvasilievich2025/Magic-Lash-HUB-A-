@@ -17,9 +17,10 @@ interface Props {
    onSetActiveCourse: (id: string) => void;
    onSaveProfile: (updated: Student) => Promise<void>;
    onUploadAvatar: (file: File) => Promise<string>;
+   onStartCourse?: () => void;
 }
 
-const StudentDashboard: React.FC<Props> = ({ student, activeCourse, courses, invoices, lang, onSetActiveCourse, onSaveProfile, onUploadAvatar }) => {
+const StudentDashboard: React.FC<Props> = ({ student, activeCourse, courses, invoices, lang, onSetActiveCourse, onSaveProfile, onUploadAvatar, onStartCourse }) => {
    const [activeTab, setActiveTab] = React.useState<'learning' | 'profile' | 'payments'>('learning');
    const isExtension = activeCourse?.isExtensionCourse || false;
 
@@ -369,7 +370,10 @@ const StudentDashboard: React.FC<Props> = ({ student, activeCourse, courses, inv
                               </div>
 
                               <div className="flex items-center gap-6 pt-2">
-                                 <button className="px-8 py-4 bg-purple-600 hover:bg-purple-700 text-white rounded-2xl text-[10px] font-black uppercase tracking-widest shadow-xl shadow-purple-600/20 transition-all flex items-center gap-3 active:scale-95">
+                                 <button
+                                    onClick={onStartCourse}
+                                    className="px-8 py-4 bg-purple-600 hover:bg-purple-700 text-white rounded-2xl text-[10px] font-black uppercase tracking-widest shadow-xl shadow-purple-600/20 transition-all flex items-center gap-3 active:scale-95"
+                                 >
                                     <Play size={14} fill="currentColor" /> {t.continue}
                                  </button>
                                  <div className="text-left">

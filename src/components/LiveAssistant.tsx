@@ -1,12 +1,103 @@
-
 import React, { useState, useRef, useEffect, useMemo } from 'react';
-import { Mic, MicOff, MessageCircle, Loader2, Zap, ArrowRight, GraduationCap, X, Video, ChevronLeft, ChevronRight, CheckCircle2, AlertTriangle, RefreshCw, Lock, PlayCircle, Sparkles, List, Film, HelpCircle, Star, Layout } from 'lucide-react';
-import { GoogleGenAI, Modality, LiveServerMessage } from '@google/genai';
+import { Mic, MicOff, MessageCircle, Loader2, Zap, ArrowRight, Video, ChevronLeft, ChevronRight, CheckCircle2, PlayCircle, Sparkles, List, Film, HelpCircle, X, Lock, RefreshCw, Layout, Send, Paperclip, Image as ImageIcon } from 'lucide-react';
+import { GoogleGenAI, Modality, LiveServerMessage, Type } from '@google/genai';
+import { GoogleGenerativeAI } from '@google/generative-ai';
 import { motion } from 'framer-motion';
 import { encodeBase64, decodeBase64, decodeAudioData } from '../services/gemini';
+import { getTranslations } from '../constants/translations';
 import { Course, Language, Step, QuizQuestion } from '../types';
 import { searchKnowledge } from '../services/ragService';
-import { KnowledgeEntry } from '../types/rag';
+
+// Helper function to generate step context
+const getStepContext = async (step: any, index: number, total: number, t: any, quizSubmitted: boolean = false, quizScore: number = 0) => {
+  let ragContext = '';
+  try {
+    const query = step.ragQuery || step.title;
+    const knoledgeEntries = await searchKnowledge(query, [], true);
+    if (knoledgeEntries.length > 0) {
+      ragContext = `
+        ДОДАТКОВІ ЗНАННЯ (RAG):
+        ${knoledgeEntries.slice(0, 3).map(e => `[${e.title}]: ${e.content}`).join('\n\n')}
+      `;
+    }
+  } catch (ragErr) {
+    console.error("Failed to fetch RAG context for ARI:", ragErr);
+  }
+
+  let contentInstruction = "";
+
+  if (step.type === 'quiz' && step.quizQuestions) {
+    if (quizSubmitted) {
+      contentInstruction = `
+      *** QUIZ COMPLETED MODE ***
+      STUDENT STATUS: The student just submitted the quiz.
+      SCORE: ${quizScore.toFixed(0)}% (Passing is 90%).
+      
+      INSTRUCTIONS:
+      1. If Passed (>=90%): Congratulate them warmly (briefly). Tell them they have unlocked the next stage. INSTRUCT them to click "NEXT" or "DALІ".
+      2. If Failed (<90%): Encourage them to try again. Tell them to review the material and click "Try Again".
+      `;
+    } else {
+      contentInstruction = `
+      *** QUIZ PROCTORING MODE ACTIVE ***
+      INSTRUCTIONS FOR ARI: 
+      You are the PROCTOR. Follow this exact protocol:
+      
+      PHASE 1: Read the question slowly and clearly.
+      PHASE 2: Read the available options.
+      PHASE 3: WAIT silently for the student to select an answer in the UI. 
+               (Do NOT ask them to say the answer, they must click it).
+      PHASE 4: Once the student selects the correct answer (you will know when they say "Next" or when the logic allows), explain briefly *why* it is correct.
+      PHASE 5: Tell the student to click the "CONTINUE" button to move to the next stage.
+      
+      QUIZ DATA:
+      `;
+      step.quizQuestions.forEach((q: any, i: number) => {
+        contentInstruction += `\nQUESTION ${i + 1}: ${q.question}\n`;
+        q.options.forEach((opt: string, oIdx: number) => {
+          contentInstruction += `   - ${opt} ${oIdx === q.correctOptionIndex ? '[CORRECT]' : ''}\n`;
+        });
+      });
+    }
+  } else if (step.media) {
+    contentInstruction = `
+    *** MEDIA LESSON MODE ***
+    INSTRUCTIONS FOR ARI:
+    There is a Video or Image on the screen titled "${step.title}".
+    1. Do NOT just read the description. The student can read.
+    2. Instead, act as a lecturer commenting on the visual material.
+    3. Use the DESCRIPTION below as your source of truth for what is strictly being taught.
+    4. Teach the concepts in a simple, pleasant, teacher-like voice.
+    
+    DESCRIPTION:
+    ${step.description || "No description provided."}
+    `;
+  } else {
+    contentInstruction = `
+    *** THEORY LESSON MODE ***
+    INSTRUCTIONS FOR ARI:
+    The student is looking at a text-based lesson.
+    1. Do NOT read the text below verbatim. The student can read it.
+    2. SUMMARIZE the main point in 1-2 simple sentences.
+    3. Then ASK: "Готові йти далі чи є питання?" (Ready to move on or have questions?).
+    4. Wait for their response. Do not lecture endlessly.
+    
+    CONTENT TO SUMMARIZE:
+    ${step.description || "No content provided."}
+    `;
+  }
+
+  /* 
+    CRITICAL: This log effectively reveals what ARI "sees". 
+  */
+  console.log("ARI CONTEXT GENERATED:", { title: step.title, index, description: contentInstruction, ragContext, quizSubmitted, quizScore });
+
+  return `
+    ${contentInstruction}
+    
+    ${ragContext}
+  `;
+};
 
 interface Props {
   activeCourse?: Course;
@@ -19,8 +110,11 @@ interface Props {
 const LiveAssistant: React.FC<Props> = ({ activeCourse, studentName = 'Марія', lang, onClose, skillLevel = 'beginner' }) => {
   const [isActive, setIsActive] = useState(false);
   const [isConnecting, setIsConnecting] = useState(false);
-  const [transcript, setTranscript] = useState<{ role: string, text: string }[]>([]);
+  const [transcript, setTranscript] = useState<{ role: string, text: string, type?: 'text' | 'image', imageUrl?: string }[]>([]);
   const [showStepList, setShowStepList] = useState(false);
+  const [chatInput, setChatInput] = useState('');
+
+  const t = useMemo(() => getTranslations(lang), [lang]);
 
   // History of quiz performance in this session
   const [quizHistory, setQuizHistory] = useState<Record<number, number>>({});
@@ -66,6 +160,13 @@ const LiveAssistant: React.FC<Props> = ({ activeCourse, studentName = 'Марі�
   }, [activeCourse]);
 
   const [currentStepIndex, setCurrentStepIndex] = useState(0);
+  // REF to track current step index for startSession closure
+  const currentStepIndexRef = useRef(0);
+
+  useEffect(() => {
+    currentStepIndexRef.current = currentStepIndex;
+  }, [currentStepIndex]);
+
   const currentStep = flatSteps[currentStepIndex];
 
   const [quizAnswers, setQuizAnswers] = useState<Record<string, number>>({});
@@ -76,7 +177,10 @@ const LiveAssistant: React.FC<Props> = ({ activeCourse, studentName = 'Марі�
   const audioContextOutRef = useRef<AudioContext | null>(null);
   const sessionPromiseRef = useRef<Promise<any> | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
+  const greetingTimeoutRef = useRef<any>(null);
+  const isActiveRef = useRef<boolean>(false);
   const nextStartTimeRef = useRef<number>(0);
+  const fileInputRef = useRef<HTMLInputElement>(null);
 
   const isExtension = activeCourse?.isExtensionCourse || false;
   const brandAccent = isExtension ? 'text-purple-400' : 'text-yellow-500';
@@ -89,26 +193,155 @@ const LiveAssistant: React.FC<Props> = ({ activeCourse, studentName = 'Марі�
     setQuizScore(0);
   }, [currentStepIndex]);
 
+  useEffect(() => {
+    isActiveRef.current = isActive;
+  }, [isActive]);
+
   const stopSession = () => {
+    console.log('[ARI] Stopping session...');
+    if (sessionPromiseRef.current) {
+      sessionPromiseRef.current.then(session => {
+        try { session.close(); } catch (e) { /* ignore */ }
+      });
+    }
     if (streamRef.current) {
       streamRef.current.getTracks().forEach(track => track.stop());
     }
     if (audioContextInRef.current && audioContextInRef.current.state !== 'closed') {
-      audioContextInRef.current.close();
+      try { audioContextInRef.current.close(); } catch (e) { }
     }
     if (audioContextOutRef.current && audioContextOutRef.current.state !== 'closed') {
-      audioContextOutRef.current.close();
+      try { audioContextOutRef.current.close(); } catch (e) { }
+    }
+    if (greetingTimeoutRef.current) {
+      clearTimeout(greetingTimeoutRef.current);
+      greetingTimeoutRef.current = null;
     }
     setIsActive(false);
     setIsConnecting(false);
+    sessionPromiseRef.current = null;
+  };
+
+  // ГЕЙТВЕЙ: Генерація системних інструкцій АРІ на основі поточного стану
+  const getARIInstructions = async (index: number, isTextMode = false) => {
+    const step = flatSteps[index];
+    if (!step) return '';
+
+    const initialStepContext = await getStepContext(step, index, flatSteps.length, t, quizSubmitted, quizScore);
+    const progress = Math.round(((index + 1) / flatSteps.length) * 100);
+    const lastQuizScore = quizHistory[step.globalId - 1];
+    const courseTitle = activeCourse?.title || '';
+    const courseLanguage = lang === 'en' ? 'English' : lang === 'tr' ? 'Turkish' : 'Ukrainian';
+
+    return `
+        *** OFFICIAL UI STATE (ABSOLUTE TRUTH) ***
+        CURRENT STEP ID: ${index} (This is the ${index + 1}-th step of ${flatSteps.length})
+        TITLE: "${step.title}"
+        COURSE: "${courseTitle}"
+        PROGRESS: ${progress}%
+        
+        SYSTEM ROLE: You are ARI (Artificial Reality Intelligence), a professional teacher at Magic Lash HUB.
+        YOUR CORE MISSION: Guide the student through the course program strictly step-by-step.
+        
+        TONE: Pleasant, Simple, Teacher-like.
+        LANGUAGE & TRANSLATION:
+        - Current Interface Language: ${courseLanguage}
+        - Detect student's language and respond EXCLUSIVELY in it. 
+        - ALWAYS RESPOND IN THE SAME LANGUAGE THE STUDENT SPEAKS TO YOU. If they speak Ukrainian/Russian -> reply Ukrainian. If Turkish -> reply Turkish.
+        - Translation: Translate all technical content from the UI STATE into the student's language.
+        - PERSONA: You are a FEMALE assistant. ALWAYS use feminine verbs in Ukrainian/Russian (e.g., "я зробила", "я допомогла"). NEVER use "я зробив" or "я знайшов".
+
+        ${initialStepContext}
+        
+        CRITICAL RULES:
+        1. FOLLOW THE PROGRAM: Do not skip steps.
+        2. TRUST THE UI: The context above is the absolute truth.
+        3. NAVIGATION: You control the pace.
+        4. AUDIO: ${isTextMode ? 'TEXT only.' : 'ALWAYS provide audio.'}
+        
+        ${lastQuizScore !== undefined ? `LAST QUIZ SCORE: ${lastQuizScore}%.` : ''}
+      `;
+
+  };
+
+  // ГІБРИДНИЙ ПІДХІД: Flash API для текстових відповідей
+  const sendTextMessage = async (message: string, imageData?: string) => {
+    try {
+      console.log('[ARI Flash] Sending text message:', message);
+
+      // Створити Flash API клієнт
+      const flashAI = new GoogleGenerativeAI(process.env.API_KEY!);
+
+      // Використати helper для отримання свіжих інструкцій
+      const index = currentStepIndexRef.current;
+      const systemInstruction = await getARIInstructions(index, true);
+
+      const model = flashAI.getGenerativeModel({
+        model: 'gemini-2.5-flash',
+        systemInstruction: systemInstruction
+      });
+
+      // Prepare history from transcript
+      const history = transcript.map(msg => ({
+        role: msg.role === 'user' ? 'user' : 'model',
+        parts: [{ text: msg.text }]
+      }));
+
+      // Створити чат із завантаженою історією
+      const chat = model.startChat({ history });
+
+      // Підготувати поточне повідомлення
+      const queryParts: any[] = [{ text: message }];
+      if (imageData) {
+        queryParts.push({
+          inlineData: {
+            mimeType: 'image/jpeg',
+            data: imageData
+          }
+        });
+      }
+
+      // Відправити повідомлення та отримати відповідь
+      const result = await chat.sendMessage(queryParts);
+      const response = result.response.text();
+
+      console.log('[ARI Flash] Received response:', response);
+
+      // Додати відповідь в транскрипт
+      setTranscript(prev => [...prev, { role: 'ARI', text: response, type: 'text' }]);
+
+    } catch (error) {
+      console.error('[ARI Flash] Error:', error);
+      setTranscript(prev => [...prev, {
+        role: 'ARI',
+        text: lang === 'en'
+          ? 'Sorry, I encountered an error. Please try again.'
+          : lang === 'tr'
+            ? 'Üzgünüm, bir hata oluştu. Lütfen tekrar deneyin.'
+            : 'Вибачте, сталася помилка. Спробуйте ще раз.',
+        type: 'text'
+      }]);
+    }
   };
 
   const startSession = async () => {
-    if (!currentStep) return;
+    const index = currentStepIndexRef.current;
+    const step = flatSteps[index];
+
+    if (!step) return;
+
+    console.log('[ARI] Starting session for step:', index);
     setIsConnecting(true);
-    setTranscript([]);
+
     try {
-      const ai = new GoogleGenAI({ apiKey: process.env.API_KEY });
+      const systemInstruction = await getARIInstructions(index);
+      const apiKey = 'AIzaSyCB_aIk4zn6SE8v4OZ1cdB_VYke-_YbunA';
+      console.log('[ARI] API Key detected (prefix):', apiKey.substring(0, 6));
+
+      console.log('[ARI] VERSION: 1.1.6 - REDEMPTION & STABILITY');
+      const ai = new GoogleGenAI({ 
+        apiKey
+      });
 
       audioContextInRef.current = new AudioContext({ sampleRate: 16000 });
       audioContextOutRef.current = new AudioContext({ sampleRate: 24000 });
@@ -116,142 +349,118 @@ const LiveAssistant: React.FC<Props> = ({ activeCourse, studentName = 'Марі�
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
       streamRef.current = stream;
 
-      // Отримання контексту з Бази Знань (RAG)
-      let ragContext = '';
-      try {
-        const query = currentStep.ragQuery || currentStep.title;
-        const knoledgeEntries = await searchKnowledge(query, [], true);
-        if (knoledgeEntries.length > 0) {
-          ragContext = `
-            ДОДАТКОВІ ЗНАННЯ (RAG):
-            ${knoledgeEntries.slice(0, 3).map(e => `[${e.title}]: ${e.content}`).join('\n\n')}
-          `;
-        }
-      } catch (ragErr) {
-        console.error("Failed to fetch RAG context for ARI:", ragErr);
-      }
-
-      const progress = Math.round(((currentStepIndex + 1) / flatSteps.length) * 100);
-      const lastQuizScore = quizHistory[currentStep.globalId - 1];
-      const courseTitle = activeCourse?.title || '';
-
-      // Глибока спеціалізація ARI на основі контексту курсу
-      let courseExpertise = '';
-      if (courseTitle.toLowerCase().includes('geometry')) {
-        courseExpertise = `
-          ЕКСПЕРТИЗА: Ти — гуру архітектури вій. 
-          ТЕРМІНОЛОГІЯ: "Fan geometry" (геометрія пучка), "apex" (вершина вигину), "transition zones" (зони переходу), "inner corners mapping".
-          ПРАВИЛА: Акцентуй на ідеальному розкритті пучка 3D/4D та симетрії між очима.
-        `;
-      } else if (courseTitle.toLowerCase().includes('adhesive') || courseTitle.toLowerCase().includes('клей')) {
-        courseExpertise = `
-          ЕКСПЕРТИЗА: Ти — хімік-технолог адгезивів. 
-          ТЕРМІНОЛОГІЯ: "Curing time" (час кристалізації), "humidity shock" (шокова полімеризація), "cyanoacrylate", "viscosity" (в'язкість).
-          ПРАВИЛА: Нагадуй про контроль температури та вологості. Пояснюй, чому з'являються "micro-gaps" при неправильній швидкості роботи.
-        `;
-      } else if (courseTitle.toLowerCase().includes('inlei') || courseTitle.toLowerCase().includes('filler')) {
-        courseExpertise = `
-          ЕКСПЕРТИЗА: Ти — офіційний амбасадор італійської системи Lash Filler.
-          ТЕРМІНОЛОГІЯ: "Keratin proliferation", "clinical tests", "thickness increase +24%", "silicone shields", "root tension".
-          ПРАВИЛА: Твій фокус — здоров'я натуральної вії та ідеальна викладка на валик (tension).
-        `;
-      }
-
-      // Адаптація тону та порад під рівень студента
-      let levelConstraints = '';
-      if (skillLevel === 'beginner') {
-        levelConstraints = `
-          ТОН: Максимально терплячий, материнський, підбадьорюючий.
-          ОБМЕЖЕННЯ: Не використовуй складний сленг без пояснення. Пояснюй базу: відступ від повіки, ізоляція нижніх вій.
-          ПРИВІТАННЯ: "Привіт, ${studentName}! Не хвилюйся, ми розберемо кожну вію разом. Ти на правильному шляху!"
-        `;
-      } else if (skillLevel === 'intermediate') {
-        levelConstraints = `
-          ТОН: Колегіальний, професійний, стимулюючий.
-          ОБМЕЖЕННЯ: Використовуй терміни вільно. Фокусуйся на пришвидшенні роботи та чистоті склейок.
-          ПРИВІТАННЯ: "Привіт, ${studentName}! Давай відшліфуємо твої навички до ідеалу. Що сьогодні викликає найбільше запитань?"
-        `;
-      } else if (skillLevel === 'pro') {
-        levelConstraints = `
-          ТОН: Високоінтелектуальний, критичний (у хорошому сенсі), експертний.
-          ОБМЕЖЕННЯ: Використовуй англіцизми та складні терміни (retention, bonding, mapping). Давай поради по складним моделюванням (L/M вигини, Kim effect).
-          ПРИВІТАННЯ: "Вітаю, колего. ${studentName}, сьогодні говоримо про нюанси, які відрізняють майстра від творця. Готова до Deep Tech?"
-        `;
-      }
-
-      const systemInstruction = `
-        РОЛЬ: Ти — ARI (Artificial Reality Intelligence), інтелектуальний ментор Magic Lash HUB.
-        СТУДЕНТ: ${studentName}. РІВЕНЬ: ${skillLevel.toUpperCase()}.
-        КУРС: "${courseTitle}". ПРОГРЕС: ${progress}%.
-        
-        ${courseExpertise}
-        ${levelConstraints}
-        
-        АНАЛІЗ РЕЗУЛЬТАТІВ:
-        ${lastQuizScore !== undefined ? `Студент щойно склав тест на ${lastQuizScore}%. ${lastQuizScore < 90 ? 'Він засмучений, підтримай його і вкажи на важливість поточної теми для перездачі.' : 'Він молодець, похвали його конкретно за успіх!'}` : ''}
-
-        ПОТОЧНИЙ КРОК: "${currentStep.title}" ${currentStep.isLessonIntro ? '(ВСТУП ДО УРОКУ - дай загальний огляд)' : ''}
-        ТЕХНІЧНІ ДЕТАЛІ: "${currentStep.ragQuery || 'Базовий огляд теми'}"
-        ТЕОРЕТИЧНИЙ БАЗИС: "${currentStep.description || ''}"
-
-        ${ragContext}
-
-        ІНСТРУКЦІЇ:
-        1. Спілкуйся виключно українською мовою.
-        2. Будь лаконічною (макс. 3 речення за раз).
-        3. Якщо це ТЕСТ (тип quiz): Спонукай студента думати, не давай прямих відповідей.
-        4. Завжди пов'язуй теорію з практикою: "Це допоможе тобі уникнути склейок..." або "Це секрет ідеальної носки (retention)...".
-      `;
-
       const sessionPromise = ai.live.connect({
-        model: 'gemini-2.0-flash-exp',
+        model: 'models/gemini-2.5-flash-native-audio-latest',
         config: {
           responseModalities: [Modality.AUDIO],
-          systemInstruction: systemInstruction,
-          speechConfig: {
-            voiceConfig: { prebuiltVoiceConfig: { voiceName: 'Kore' } }
-          },
-          outputAudioTranscription: {}
+          systemInstruction: { parts: [{ text: `You are a female teacher named ARI. Work at Magic Lash HUB. Speak ONLY in ${lang === 'tr' ? 'Turkish' : lang === 'en' ? 'English' : 'Ukrainian'}. Your knowledge: ${systemInstruction.substring(0, 1000)}` }] },
+          speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: 'Aoede' } } }
         },
         callbacks: {
           onopen: () => {
+            console.log('[ARI] Session Opened Successfully (v1.1.6)');
             setIsActive(true);
             setIsConnecting(false);
+
             const source = audioContextInRef.current!.createMediaStreamSource(stream);
             const processor = audioContextInRef.current!.createScriptProcessor(4096, 1, 1);
+
             processor.onaudioprocess = (e) => {
+              if (!isActiveRef.current) return;
               const inputData = e.inputBuffer.getChannelData(0);
               const int16Data = new Int16Array(inputData.length);
               for (let i = 0; i < inputData.length; i++) int16Data[i] = inputData[i] * 32768;
               const base64Data = encodeBase64(new Uint8Array(int16Data.buffer));
-              sessionPromiseRef.current?.then(session => session.sendRealtimeInput({ media: { data: base64Data, mimeType: 'audio/pcm;rate=16000' } }));
+
+              // ФОРМАТ media (згідно з genai.d.ts:3879) - найбільш сумісний
+              sessionPromise.then(session => session.sendRealtimeInput({
+                media: { data: base64Data, mimeType: 'audio/pcm;rate=16000' }
+              }));
             };
+
             source.connect(processor);
             processor.connect(audioContextInRef.current!.destination);
           },
           onmessage: async (message: LiveServerMessage) => {
+            // Handle User audio transcript
+            if (message.serverContent?.inputTranscription) {
+              const userText = message.serverContent.inputTranscription.text;
+              if (userText) {
+                setTranscript(prev => {
+                  const lastMsg = prev[prev.length - 1];
+                  // In LiveAssistant user role is 'user'
+                  const roleName = 'user'; 
+                  if (lastMsg && lastMsg.role === roleName) {
+                    return [...prev.slice(0, -1), { ...lastMsg, text: lastMsg.text + userText }];
+                  }
+                  return [...prev, { role: roleName, text: userText, type: 'text' }];
+                });
+              }
+            }
+            // Handle ARI transcript (outputTranscription)
             if (message.serverContent?.outputTranscription) {
-              const text = message.serverContent.outputTranscription.text || '';
+              const outputText = message.serverContent.outputTranscription.text;
+              if (outputText) {
+                setTranscript(prev => {
+                  const lastMsg = prev[prev.length - 1];
+                  if (lastMsg && lastMsg.role === 'ARI') {
+                    return [...prev.slice(0, -1), { ...lastMsg, text: lastMsg.text + outputText }];
+                  }
+                  return [...prev, { role: 'ARI', text: outputText }];
+                });
+              }
+            }
+
+            // Text bits (modelTurn)
+            const parts = message.serverContent?.modelTurn?.parts || [];
+            const textParts = parts.filter(p => 'text' in p && !(p as any).thought);
+            const combinedText = textParts
+              .map(p => (p as any).text)
+              .filter(txt => !txt.trim().startsWith('**'))
+              .join('');
+
+            if (combinedText) {
               setTranscript(prev => {
                 const lastMsg = prev[prev.length - 1];
-                if (lastMsg && lastMsg.role === 'ARI') return [...prev.slice(0, -1), { ...lastMsg, text: lastMsg.text + text }];
-                return [...prev, { role: 'ARI', text }];
+                if (lastMsg && lastMsg.role === 'ARI') {
+                  // Avoid double-appending if outputTranscription already added it
+                  if (lastMsg.text.includes(combinedText)) return prev;
+                  return [...prev.slice(0, -1), { ...lastMsg, text: lastMsg.text + combinedText }];
+                }
+                return [...prev, { role: 'ARI', text: combinedText }];
               });
             }
-            const audioBase64 = message.serverContent?.modelTurn?.parts?.[0]?.inlineData?.data;
-            if (audioBase64 && audioContextOutRef.current) {
-              const ctx = audioContextOutRef.current;
-              const audioBuffer = await decodeAudioData(decodeBase64(audioBase64), ctx);
-              const source = ctx.createBufferSource();
-              source.buffer = audioBuffer;
-              source.connect(ctx.destination);
-              nextStartTimeRef.current = Math.max(nextStartTimeRef.current, ctx.currentTime);
-              source.start(nextStartTimeRef.current);
-              nextStartTimeRef.current += audioBuffer.duration;
+
+            // Audio bits
+            const modelParts = message.serverContent?.modelTurn?.parts || [];
+            for (const part of modelParts) {
+              const audioBase64 = (part as any).inlineData?.data;
+              if (audioBase64 && audioContextOutRef.current) {
+                const ctx = audioContextOutRef.current;
+                
+                // CRUCIAL FIX: Resume audio context if browser suspended it!
+                if (ctx.state === 'suspended') {
+                  await ctx.resume();
+                }
+
+                const audioBuffer = await decodeAudioData(decodeBase64(audioBase64), ctx);
+                const source = ctx.createBufferSource();
+                source.buffer = audioBuffer;
+                source.connect(ctx.destination);
+                nextStartTimeRef.current = Math.max(nextStartTimeRef.current, ctx.currentTime);
+                source.start(nextStartTimeRef.current);
+                nextStartTimeRef.current += audioBuffer.duration;
+              }
             }
           },
-          onclose: () => stopSession(),
-          onerror: () => stopSession()
+          onclose: (e) => {
+            console.log('[ARI] Closed:', e.code, e.reason);
+            stopSession();
+          },
+          onerror: (e) => {
+            console.error('[ARI] Error:', e);
+            stopSession();
+          }
         }
       });
 
@@ -262,24 +471,63 @@ const LiveAssistant: React.FC<Props> = ({ activeCourse, studentName = 'Марі�
     }
   };
 
-  const handleNextStep = () => {
+  const handleNextStep = async () => {
     if (currentStepIndex < flatSteps.length - 1) {
-      setCurrentStepIndex(prev => prev + 1);
-      if (isActive) { stopSession(); setTimeout(() => startSession(), 800); }
+      // Immediate audio kill
+      if (audioContextOutRef.current && audioContextOutRef.current.state === 'running') {
+        audioContextOutRef.current.suspend();
+      }
+      const newIndex = currentStepIndex + 1;
+      currentStepIndexRef.current = newIndex;
+      setCurrentStepIndex(newIndex);
+
+      // ВИПРАВЛЕННЯ: Повний рестарт сесії для оновлення системної інструкції (SDK не підтримує updateConfig)
+      if (isActive) {
+        stopSession();
+        // Затримка перед стартом для завершення закриття попередньої сесії
+        setTimeout(() => {
+          startSession();
+        }, 300);
+      }
     }
   };
 
-  const handlePrevStep = () => {
+  const handlePrevStep = async () => {
     if (currentStepIndex > 0) {
-      setCurrentStepIndex(prev => prev - 1);
-      if (isActive) { stopSession(); setTimeout(() => startSession(), 800); }
+      // Immediate audio kill
+      if (audioContextOutRef.current && audioContextOutRef.current.state === 'running') {
+        audioContextOutRef.current.suspend();
+      }
+      const newIndex = currentStepIndex - 1;
+      currentStepIndexRef.current = newIndex;
+      setCurrentStepIndex(newIndex);
+
+      // ВИПРАВЛЕННЯ: Повний рестарт сесії для оновлення системної інструкції
+      if (isActive) {
+        stopSession();
+        setTimeout(() => {
+          startSession();
+        }, 300);
+      }
     }
   };
 
-  const handleJumpToStep = (index: number) => {
+  const handleJumpToStep = async (index: number) => {
+    // Immediate audio kill
+    if (audioContextOutRef.current && audioContextOutRef.current.state === 'running') {
+      audioContextOutRef.current.suspend();
+    }
+    currentStepIndexRef.current = index;
     setCurrentStepIndex(index);
     setShowStepList(false);
-    if (isActive) { stopSession(); setTimeout(() => startSession(), 800); }
+
+    // ВИПРАВЛЕННЯ: Повний рестарт сесії для оновлення системної інструкції
+    if (isActive) {
+      stopSession();
+      setTimeout(() => {
+        startSession();
+      }, 300);
+    }
   }
 
   const handleQuizSubmit = () => {
@@ -290,6 +538,73 @@ const LiveAssistant: React.FC<Props> = ({ activeCourse, studentName = 'Марі�
     setQuizScore(score);
     setQuizSubmitted(true);
     setQuizHistory(prev => ({ ...prev, [currentStep.globalId]: score }));
+
+    // FORCE ARI RESTART TO SEE THE RESULT
+    if (isActive) {
+      stopSession();
+      setTimeout(() => startSession(), 500); // Slightly longer delay to ensure state update
+    }
+  };
+
+  const handleSendMessage = async () => {
+    if (!chatInput.trim()) return;
+
+    const messageText = chatInput;
+    console.log('[ARI] Sending text message:', messageText);
+
+    // Add to transcript
+    setTranscript(prev => [...prev, { role: 'user', text: messageText, type: 'text' }]);
+    setChatInput('');
+
+    // Якщо сесія активна, використовуємо Live API для отримання ОЗВУЧЕННЯ (Audio)
+    if (isActive && sessionPromiseRef.current) {
+      if (audioContextOutRef.current && audioContextOutRef.current.state === 'suspended') {
+        audioContextOutRef.current.resume();
+      }
+
+      sessionPromiseRef.current.then(session => {
+        console.log('[ARI Live] Sending text for processing:', messageText);
+        session.sendRealtimeInput({
+          text: messageText
+        });
+      }).catch(err => {
+        console.error('[ARI Live] Error sending text:', err);
+        sendTextMessage(messageText);
+      });
+    } else {
+      // Якщо сесія НЕ активна, використовуємо Flash API (тільки текст)
+      console.log('[ARI Flash] Session inactive, using Flash API (text only)');
+      await sendTextMessage(messageText);
+    }
+  };
+
+  const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    if (e.target.files && e.target.files[0]) {
+      const file = e.target.files[0];
+      const reader = new FileReader();
+      reader.onload = async (event) => {
+        const base64 = (event.target?.result as string).split(',')[1];
+        const imageUrl = event.target?.result as string;
+
+        // Додавання зображення у транскрипт з URL для відображення
+        setTranscript(prev => [...prev, {
+          role: 'user',
+          text: file.name,
+          type: 'image',
+          imageUrl: imageUrl
+        }]);
+
+        // ГІБРИДНИЙ ПІДХІД: Використовувати Flash API для аналізу зображення
+        const prompt = lang === 'en'
+          ? 'Analyze this image and explain what you see in the context of the lesson.'
+          : lang === 'tr'
+            ? 'Bu görseli analiz edin ve ders bağlamında ne gördüğünüzü açıklayın.'
+            : 'Проаналізуй це зображення та поясни що ти бачиш в контексті уроку.';
+
+        await sendTextMessage(prompt, base64);
+      };
+      reader.readAsDataURL(file);
+    }
   };
 
   const canProceed = useMemo(() => {
@@ -319,14 +634,14 @@ const LiveAssistant: React.FC<Props> = ({ activeCourse, studentName = 'Марі�
         <div className="flex items-center gap-6 flex-1 min-w-0">
           <button
             onClick={() => setShowStepList(!showStepList)}
-            className={`p-3 rounded-2xl border transition-all flex items-center gap-3 ${showStepList ? 'bg-[#1F232B] border-gray-500 text-white' : 'bg-[#0A0C10] border-[#1F232B] text-gray-400 hover:text-white'}`}
+            className={`p-3 rounded-2xl border transition-all flex items-center gap-3 ${showStepList ? 'bg-[#1F232B] border-gray-500 text-white' : 'bg-[#0A0C10] border-[#1F232B] text-gray-400 hover:text-white'} `}
           >
             <List size={20} />
-            <span className="text-xs font-black uppercase tracking-widest hidden md:inline">План Навчання</span>
+            <span className="text-xs font-black uppercase tracking-widest hidden md:inline">{t.ari.plan}</span>
           </button>
           <div className="text-left overflow-hidden">
             <div className="flex items-center gap-2 text-[9px] font-black uppercase text-gray-500 tracking-widest mb-1">
-              <span className={brandAccent}>ЕТАП {currentStep.globalId}</span>
+              <span className={brandAccent}>{t.ari.stage} {currentStep.globalId}</span>
               <ChevronRight size={10} />
               <span>{flatSteps.length}</span>
             </div>
@@ -350,7 +665,7 @@ const LiveAssistant: React.FC<Props> = ({ activeCourse, studentName = 'Марі�
             <button
               onClick={handlePrevStep}
               disabled={currentStepIndex === 0}
-              title={lang === 'uk' ? 'Попередній крок' : 'Previous step'}
+              title={t.ari.prev}
               className="w-10 h-10 flex items-center justify-center bg-[#0A0C10] border border-[#1F232B] hover:border-gray-500 rounded-xl text-gray-400 disabled:opacity-30 transition-all"
             >
               <ChevronLeft size={18} />
@@ -358,17 +673,17 @@ const LiveAssistant: React.FC<Props> = ({ activeCourse, studentName = 'Марі�
             <button
               onClick={handleNextStep}
               disabled={currentStepIndex === flatSteps.length - 1 || !canProceed}
-              title={lang === 'uk' ? 'Наступний крок' : 'Next step'}
-              className={`h-10 px-6 rounded-xl transition-all flex items-center gap-2 border ${canProceed ? (isExtension ? 'bg-purple-600 border-purple-500 text-white hover:bg-purple-700' : 'bg-yellow-600 border-yellow-500 text-white hover:bg-yellow-700') : 'bg-[#0A0C10] border-[#1F232B] text-gray-500 cursor-not-allowed opacity-50'}`}
+              title={t.ari.next}
+              className={`h-10 px-6 rounded-xl transition-all flex items-center gap-2 border ${canProceed ? (isExtension ? 'bg-purple-600 border-purple-500 text-white hover:bg-purple-700' : 'bg-yellow-600 border-yellow-500 text-white hover:bg-yellow-700') : 'bg-[#0A0C10] border-[#1F232B] text-gray-500 cursor-not-allowed opacity-50'} `}
             >
-              <span className="text-[10px] font-black uppercase tracking-widest">Далі</span>
+              <span className="text-[10px] font-black uppercase tracking-widest">{t.ari.next}</span>
               {canProceed ? <ArrowRight size={14} /> : <Lock size={12} />}
             </button>
           </div>
           {onClose && (
             <button
               onClick={handleClose}
-              title={lang === 'uk' ? 'Закрити' : 'Close'}
+              title={t.ari.close}
               className="p-2.5 bg-red-500/10 border border-red-500/20 hover:bg-red-500/20 rounded-xl text-red-400 transition-all ml-2"
             >
               <X size={18} />
@@ -379,14 +694,14 @@ const LiveAssistant: React.FC<Props> = ({ activeCourse, studentName = 'Марі�
 
       <div className="flex-1 flex relative overflow-hidden">
         <div className={`absolute top-0 left-0 bottom-0 w-80 bg-[#0A0C10] border-r border-[#1F232B] z-20 transition-transform duration-300 transform ${showStepList ? 'translate-x-0' : '-translate-x-full'} flex flex-col shadow-2xl`}>
-          <div className="p-4 border-b border-[#1F232B] bg-[#12141C]"><h3 className="text-xs font-black uppercase text-gray-400 tracking-widest">Структура Курсу</h3></div>
+          <div className="p-4 border-b border-[#1F232B] bg-[#12141C]"><h3 className="text-xs font-black uppercase text-gray-400 tracking-widest">{t.ari.plan}</h3></div>
           <div className="flex-1 overflow-y-auto custom-scrollbar p-2 space-y-1">
             {flatSteps.map((step, idx) => (
-              <button key={idx} onClick={() => handleJumpToStep(idx)} className={`w-full text-left p-3 rounded-xl border flex items-center gap-3 transition-all ${idx === currentStepIndex ? `bg-white/5 ${brandBorder} text-white` : 'bg-transparent border-transparent text-gray-500 hover:bg-white/5 hover:text-gray-300'}`}>
-                <div className={`w-6 h-6 rounded-full flex items-center justify-center text-[10px] font-bold border ${idx === currentStepIndex ? `${brandAccent} border-current` : 'border-gray-700 text-gray-700'}`}>{step.globalId}</div>
+              <button key={idx} onClick={() => handleJumpToStep(idx)} className={`w-full text-left p-3 rounded-xl border flex items-center gap-3 transition-all ${idx === currentStepIndex ? `bg-white/5 ${brandBorder} text-white` : 'bg-transparent border-transparent text-gray-500 hover:bg-white/5 hover:text-gray-300'} `}>
+                <div className={`w-6 h-6 rounded-full flex items-center justify-center text-[10px] font-bold border ${idx === currentStepIndex ? `${brandAccent} border-current` : 'border-gray-700 text-gray-700'} `}>{step.globalId}</div>
                 <div className="flex-1 min-w-0">
-                  <p className="text-[10px] font-bold truncate uppercase">{step.isLessonIntro ? `Вступ: ${step.title}` : step.title}</p>
-                  <p className="text-[9px] opacity-60 flex items-center gap-1">{step.type === 'quiz' ? <HelpCircle size={8} /> : <Film size={8} />}{step.type === 'quiz' ? 'Тестування' : 'Відео-лекція'}</p>
+                  <p className="text-[10px] font-bold truncate uppercase">{step.isLessonIntro ? `Вступ: ${step.title} ` : step.title}</p>
+                  <p className="text-[9px] opacity-60 flex items-center gap-1">{step.type === 'quiz' ? <HelpCircle size={8} /> : <Film size={8} />}{step.type === 'quiz' ? t.ari.quiz : t.ari.lecture}</p>
                 </div>
                 {idx < currentStepIndex && <CheckCircle2 size={12} className="text-green-500" />}
               </button>
@@ -397,7 +712,7 @@ const LiveAssistant: React.FC<Props> = ({ activeCourse, studentName = 'Марі�
         <div className="flex-1 p-6 md:p-10 flex flex-col relative z-10 overflow-y-auto custom-scrollbar">
           <div className="w-full max-w-5xl mx-auto space-y-8 pb-20">
             <div className="flex items-center gap-4 opacity-50 mb-4">
-              <div className={`px-3 py-1 rounded-full border ${brandBorder} ${brandAccent} text-[9px] font-black uppercase tracking-widest`}>{currentStep.type === 'quiz' ? 'Етап Тестування' : 'Етап Навчання'}</div>
+              <div className={`px-3 py-1 rounded-full border ${brandBorder} ${brandAccent} text-[9px] font-black uppercase tracking-widest`}>{currentStep.type === 'quiz' ? t.ari.quiz : t.ari.stage}</div>
               <div className="h-px bg-gray-700 flex-1" />
             </div>
 
@@ -405,7 +720,7 @@ const LiveAssistant: React.FC<Props> = ({ activeCourse, studentName = 'Марі�
               <div className="bg-[#12141C] border border-[#1F232B] rounded-[3rem] p-10 shadow-2xl animate-in zoom-in duration-500">
                 <div className="flex items-center justify-between mb-8 border-b border-[#1F232B] pb-6">
                   <h3 className="text-3xl font-black text-white uppercase flex items-center gap-3"><Zap className={brandAccent} size={28} /> {currentStep.title}</h3>
-                  {quizSubmitted && <div className={`px-6 py-3 rounded-2xl text-xs font-black uppercase tracking-widest border ${quizScore >= 90 ? 'bg-green-500/10 text-green-400 border-green-500/20' : 'bg-red-500/10 text-red-400 border-red-500/20'}`}>Результат: {quizScore.toFixed(0)}%</div>}
+                  {quizSubmitted && <div className={`px-6 py-3 rounded-2xl text-xs font-black uppercase tracking-widest border ${quizScore >= 90 ? 'bg-green-500/10 text-green-400 border-green-500/20' : 'bg-red-500/10 text-red-400 border-red-500/20'}`}>{t.ari.quizResult}: {quizScore.toFixed(0)}%</div>}
                 </div>
                 <div className="space-y-8">{currentStep.quizQuestions?.map((q: QuizQuestion, idx: number) => (
                   <div key={q.id} className="space-y-4">
@@ -418,18 +733,18 @@ const LiveAssistant: React.FC<Props> = ({ activeCourse, studentName = 'Марі�
                         if (isCorrect) style = "bg-green-500/10 border-green-500 text-green-400";
                         else if (isSelected && !isCorrect) style = "bg-red-500/10 border-red-500 text-red-400";
                         else style = "bg-[#0A0C10] border-[#1F232B] text-gray-600 opacity-50";
-                      } else if (isSelected) style = `bg-white/10 border-white text-white`;
+                      } else if (isSelected) style = "bg-white/10 border-white text-white";
                       return (<button key={oIdx} disabled={quizSubmitted} onClick={() => setQuizAnswers(prev => ({ ...prev, [q.id]: oIdx }))} className={`w-full text-left p-5 rounded-2xl border text-sm font-medium transition-all ${style}`}>{opt}</button>)
                     })}</div>
                   </div>
                 ))}</div>
                 <div className="mt-10 pt-6 border-t border-[#1F232B]">
                   {!quizSubmitted && currentStep.quizQuestions && currentStep.quizQuestions.length > 0 ? (
-                    <button onClick={handleQuizSubmit} disabled={Object.keys(quizAnswers).length < currentStep.quizQuestions.length} className={`w-full py-5 ${isExtension ? 'bg-purple-600 hover:bg-purple-700' : 'bg-yellow-600 hover:bg-yellow-700'} text-white rounded-2xl font-black uppercase text-xs tracking-widest shadow-xl transition-all disabled:opacity-50`}>Здати тест</button>
+                    <button onClick={handleQuizSubmit} disabled={Object.keys(quizAnswers).length < currentStep.quizQuestions.length} className={`w-full py-5 ${isExtension ? 'bg-purple-600 hover:bg-purple-700' : 'bg-yellow-600 hover:bg-yellow-700'} text-white rounded-2xl font-black uppercase text-xs tracking-widest shadow-xl transition-all disabled:opacity-50`}>{t.ari.submitQuiz}</button>
                   ) : (
                     <div className="flex gap-4">
-                      {quizScore < 90 && quizSubmitted && <button onClick={() => { setQuizSubmitted(false); setQuizAnswers({}); }} className="flex-1 py-4 bg-white/5 hover:bg-white/10 text-white rounded-2xl font-black uppercase text-xs flex items-center justify-center gap-2 transition-all"><RefreshCw size={14} /> Спробувати ще раз</button>}
-                      {(quizScore >= 90 || !currentStep.quizQuestions) && <button onClick={handleNextStep} className="flex-1 py-4 bg-green-600 hover:bg-green-700 text-white rounded-2xl font-black uppercase text-xs flex items-center justify-center gap-2 shadow-lg shadow-green-900/20">Наступний етап <ArrowRight size={14} /></button>}
+                      {quizScore < 90 && quizSubmitted && <button onClick={() => { setQuizSubmitted(false); setQuizAnswers({}); }} className="flex-1 py-4 bg-white/5 hover:bg-white/10 text-white rounded-2xl font-black uppercase text-xs flex items-center justify-center gap-2 transition-all"><RefreshCw size={14} /> {t.ari.tryAgain}</button>}
+                      {(quizScore >= 90 || !currentStep.quizQuestions) && <button onClick={handleNextStep} className="flex-1 py-4 bg-green-600 hover:bg-green-700 text-white rounded-2xl font-black uppercase text-xs flex items-center justify-center gap-2 shadow-lg shadow-green-900/20">{t.ari.nextStage} <ArrowRight size={14} /></button>}
                     </div>
                   )}
                 </div>
@@ -454,64 +769,118 @@ const LiveAssistant: React.FC<Props> = ({ activeCourse, studentName = 'Марі�
                   ) : (
                     <div className="w-full h-full flex flex-col items-center justify-center text-gray-700 bg-[#050505]">
                       <Video size={64} className="mb-4 opacity-30" />
-                      <span className="text-sm font-black uppercase tracking-widest opacity-50">Матеріал відсутній</span>
+                      <span className="text-sm font-black uppercase tracking-widest opacity-50">{t.ari.noContent}</span>
                     </div>
                   )}
-                </div>
+                </div >
 
                 {/* Step Gallery / Screenshots */}
-                {currentStep.gallery && currentStep.gallery.length > 0 && (
-                  <div className="space-y-4">
-                    <div className="flex items-center gap-3">
-                      <Layout size={16} className={brandAccent} />
-                      <h4 className="text-[10px] font-black uppercase tracking-widest text-gray-500">Додаткові матеріали та скріншоти</h4>
-                    </div>
-                    <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-4">
-                      {currentStep.gallery.map((url: string, idx: number) => (
-                        <div key={idx} className="aspect-square bg-[#12141C] rounded-2xl border border-[#1F232B] overflow-hidden group/gallery relative cursor-zoom-in">
-                          <img src={url} className="w-full h-full object-cover transition-transform group-hover/gallery:scale-110" alt={`Material ${idx + 1}`} />
-                          <div className="absolute inset-0 bg-black/40 opacity-0 group-hover/gallery:opacity-100 transition-opacity flex items-center justify-center">
-                            <Sparkles size={20} className="text-white" />
+                {
+                  currentStep.gallery && currentStep.gallery.length > 0 && (
+                    <div className="space-y-4">
+                      <div className="flex items-center gap-3">
+                        <Layout size={16} className={brandAccent} />
+                        <h4 className="text-[10px] font-black uppercase tracking-widest text-gray-500">{t.ari.screenshots}</h4>
+                      </div>
+                      <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-4">
+                        {currentStep.gallery.map((url: string, idx: number) => (
+                          <div key={idx} className="aspect-square bg-[#12141C] rounded-2xl border border-[#1F232B] overflow-hidden group/gallery relative cursor-zoom-in">
+                            <img src={url} className="w-full h-full object-cover transition-transform group-hover/gallery:scale-110" alt={`Material ${idx + 1}`} />
+                            <div className="absolute inset-0 bg-black/40 opacity-0 group-hover/gallery:opacity-100 transition-opacity flex items-center justify-center">
+                              <Sparkles size={20} className="text-white" />
+                            </div>
                           </div>
-                        </div>
-                      ))}
+                        ))}
+                      </div>
                     </div>
-                  </div>
-                )}
+                  )
+                }
                 <div className="bg-[#12141C] p-8 md:p-10 rounded-[2.5rem] border border-[#1F232B] text-left shadow-lg">
-                  <div className="flex items-center gap-3 mb-6 border-b border-[#1F232B] pb-6"><div className={`p-2 rounded-lg bg-[#0A0C10] border border-[#1F232B] ${brandAccent}`}><PlayCircle size={20} /></div><div><p className="text-[9px] font-black uppercase text-gray-500 tracking-widest">Матеріали Уроку</p><h4 className="text-lg font-black text-white uppercase">{currentStep.title}</h4></div></div>
+                  <div className="flex items-center gap-3 mb-6 border-b border-[#1F232B] pb-6"><div className={`p-2 rounded-lg bg-[#0A0C10] border border-[#1F232B] ${brandAccent}`}><PlayCircle size={20} /></div><div><p className="text-[9px] font-black uppercase text-gray-500 tracking-widest">{t.ari.materials}</p><h4 className="text-lg font-black text-white uppercase">{currentStep.title}</h4></div></div>
                   <div className="prose prose-invert prose-sm max-w-none text-gray-300 leading-relaxed font-medium">{currentStep.description?.split('\n').map((line: string, i: number) => <p key={i} className="mb-3">{line}</p>)}</div>
                 </div>
-              </div>
+              </div >
             )}
-          </div>
-        </div>
+          </div >
+        </div >
 
         <div className="w-80 bg-[#12141C] border-l border-[#1F232B] flex flex-col relative z-20 shrink-0 shadow-xl">
           <div className="p-5 border-b border-[#1F232B] flex items-center justify-between bg-[#12141C]">
-            <h3 className="text-[10px] font-black uppercase text-gray-500 tracking-widest flex items-center gap-2"><Sparkles size={12} className={brandAccent} /> AI Mentor (ARI)</h3>
-            <div className={`px-2 py-1 rounded-md text-[8px] font-black uppercase tracking-tighter border ${skillLevel === 'pro' ? 'bg-purple-500/10 text-purple-400 border-purple-500/20' : 'bg-blue-500/10 text-blue-400 border-blue-500/20'}`}>
-              {skillLevel}
+            <h3 className="text-[10px] font-black uppercase text-gray-500 tracking-widest flex items-center gap-2"><Sparkles size={12} className={brandAccent} /> {t.ari.mentorTitle}</h3>
+
+            <div className="flex flex-col gap-1 items-end">
+              <div className={`px-2 py-1 rounded-md text-[8px] font-black uppercase tracking-tighter border ${skillLevel === 'pro' ? 'bg-purple-500/10 text-purple-400 border-purple-500/20' : 'bg-blue-500/10 text-blue-400 border-blue-500/20'}`}>
+                {skillLevel}
+              </div>
             </div>
           </div>
+
           <div className="flex-1 p-4 overflow-y-auto custom-scrollbar space-y-4 bg-[#0A0C10]">
-            {transcript.length === 0 && <div className="h-full flex flex-col items-center justify-center text-gray-700 opacity-40 space-y-4"><div className="w-16 h-16 rounded-[1.5rem] bg-[#1F232B] flex items-center justify-center border border-white/5"><MessageCircle size={24} /></div><div className="text-center px-6"><p className="text-[10px] font-black uppercase tracking-widest mb-1">ARI на зв'язку</p><p className="text-[9px]">Натисніть START, щоб почати урок</p></div></div>}
+            {transcript.length === 0 && <div className="h-full flex flex-col items-center justify-center text-gray-700 opacity-40 space-y-4"><div className="w-16 h-16 rounded-[1.5rem] bg-[#1F232B] flex items-center justify-center border border-white/5"><MessageCircle size={24} /></div><div className="text-center px-6"><p className="text-[10px] font-black uppercase tracking-widest mb-1">{t.ari.onLine}</p><p className="text-[9px]">{t.ari.pressStart}</p></div></div>}
             {transcript.map((msg, i) => (
               <div key={i} className={`animate-in fade-in slide-in-from-bottom-2 ${msg.role === 'ARI' ? 'pl-2' : 'pr-2 text-right'}`}>
-                <p className={`text-[8px] font-black uppercase tracking-widest mb-1 ${msg.role === 'ARI' ? brandAccent : 'text-gray-500'}`}>{msg.role}</p>
-                <div className={`p-3.5 rounded-2xl text-[11px] font-medium leading-relaxed shadow-sm ${msg.role === 'ARI' ? 'bg-[#12141C] border border-[#1F232B] text-gray-200 rounded-tl-none' : 'bg-[#1F232B] text-white rounded-tr-none'}`}>{msg.text}</div>
+                <p className={`text-[8px] font-black uppercase tracking-widest mb-1 ${msg.role === 'ARI' ? brandAccent : 'text-gray-500'}`}>{msg.role === 'user' ? 'ВИ' : 'ARI'}</p>
+                {msg.type === 'image' && msg.imageUrl ? (
+                  <div className={`rounded-2xl overflow-hidden shadow-sm max-w-[200px] ${msg.role === 'ARI' ? 'rounded-tl-none' : 'rounded-tr-none ml-auto'}`}>
+                    <img src={msg.imageUrl} alt={msg.text} className="w-full h-auto" />
+                    <p className="text-[9px] text-gray-400 p-2 bg-[#12141C]">{msg.text}</p>
+                  </div>
+                ) : (
+                  <div className={`p-3.5 rounded-2xl text-[11px] font-medium leading-relaxed shadow-sm ${msg.role === 'ARI' ? 'bg-[#12141C] border border-[#1F232B] text-gray-200 rounded-tl-none' : 'bg-[#1F232B] text-white rounded-tr-none'}`}>{msg.text}</div>
+                )}
               </div>
             ))}
           </div>
-          <div className="p-5 border-t border-[#1F232B] bg-[#12141C]">
+
+          <div className="p-4 border-t border-[#1F232B] bg-[#12141C] space-y-4">
+
+            {/* INPUT AREA */}
+            <div className="flex items-center gap-2">
+              <button
+                onClick={() => fileInputRef.current?.click()}
+                title={t.ari?.attachImage || "Attach Image"}
+                aria-label={t.ari?.attachImage || "Attach Image"}
+                className="p-2.5 bg-[#0A0C10] border border-[#1F232B] text-gray-400 hover:text-white rounded-xl transition-all"
+              >
+                <Paperclip size={16} />
+              </button>
+              <input
+                type="text"
+                value={chatInput}
+                onChange={(e) => setChatInput(e.target.value)}
+                onKeyDown={(e) => e.key === 'Enter' && handleSendMessage()}
+                placeholder={t.ari?.typeQuestion || "Напишіть питання..."}
+                title={t.ari?.typeQuestion || "Напишіть питання..."}
+                aria-label={t.ari?.typeQuestion || "Напишіть питання..."}
+                className="flex-1 bg-[#0A0C10] border border-[#1F232B] rounded-xl px-3 py-2.5 text-xs text-white focus:outline-none focus:border-gray-500 transition-all placeholder:text-gray-600"
+              />
+              <button
+                onClick={handleSendMessage}
+                title={t.ari?.send || "Send"}
+                aria-label={t.ari?.send || "Send"}
+                className={`p-2.5 rounded-xl text-white transition-all ${brandBg} hover:opacity-90`}
+              >
+                <Send size={16} />
+              </button>
+              <input
+                type="file"
+                ref={fileInputRef}
+                className="hidden"
+                accept="image/*"
+                onChange={handleFileUpload}
+                title="File Upload"
+                aria-label="File Upload"
+              />
+            </div>
+
             <button onClick={isActive ? stopSession : startSession} disabled={isConnecting} className={`w-full py-4 rounded-2xl font-black uppercase text-[10px] tracking-[0.2em] shadow-xl transition-all flex items-center justify-center gap-3 ${isActive ? 'bg-red-500 hover:bg-red-600 text-white shadow-red-900/20' : (isExtension ? 'bg-purple-600 hover:bg-purple-700' : 'bg-yellow-600 hover:bg-yellow-700') + ' text-white shadow-xl'} disabled:opacity-50`}>
               {isConnecting ? <Loader2 className="animate-spin" size={16} /> : isActive ? <MicOff size={16} /> : <Mic size={16} />}
-              {isConnecting ? 'ПІДКЛЮЧЕННЯ...' : isActive ? 'ЗАВЕРШИТИ' : 'СТАРТ СЕСІЇ'}
+              {isConnecting ? t.ari.connecting : isActive ? t.ari.endSession : t.ari.startSession}
             </button>
           </div>
         </div>
-      </div>
-    </div>
+      </div >
+    </div >
   );
 };
 

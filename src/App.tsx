@@ -13,6 +13,7 @@ import GuestChat from './components/GuestChat';
 import SpecialistDashboard from './components/SpecialistDashboard';
 import StaffManagement from './components/StaffManagement';
 import KnowledgeBase from './components/knowledge/KnowledgeBase';
+import GlobalAssistant from './components/GlobalAssistant';
 import Header from './components/layout/Header';
 import Sidebar from './components/layout/Sidebar';
 import AuthModal from './components/auth/AuthModal';
@@ -26,6 +27,8 @@ import {
   subscribeToStudents, saveStudent, deleteStudent, subscribeToStudent
 } from './services/firebase';
 import { User, Shield, UserPlus, Users } from 'lucide-react';
+import { subscribeToKnowledge } from './services/ragService';
+import { KnowledgeEntry } from './types/rag';
 
 const App: React.FC = () => {
   const [language, setLanguage] = useState<Language>(() => {
@@ -41,6 +44,7 @@ const App: React.FC = () => {
   const [role, setRole] = useState<UserRole>('guest');
   const [activeTab, setActiveTab] = useState<TabType>('showcase');
   const [isSidebarOpen, setIsSidebarOpen] = useState(true);
+  const [isAriGlobalOpen, setIsAriGlobalOpen] = useState(false);
   const [invoices, setInvoices] = useState<Invoice[]>([]);
   const [userProfile, setUserProfile] = useState<any>(null);
 
@@ -58,6 +62,7 @@ const App: React.FC = () => {
   const [staff, setStaff] = useState<StaffMember[]>([]);
   const [students, setStudents] = useState<Student[]>([]);
   const [activeStudent, setActiveStudent] = useState<Student | null>(null);
+  const [knowledgeEntries, setKnowledgeEntries] = useState<KnowledgeEntry[]>([]);
 
   // Effect 1: Core Authentication & Profile Sync
   useEffect(() => {
@@ -105,6 +110,13 @@ const App: React.FC = () => {
     return () => {
       if (unsubscribeStudents) unsubscribeStudents();
     };
+  }, [role]);
+
+  useEffect(() => {
+    if (role === 'admin' || role === 'specialist') {
+       const unsubscribe = subscribeToKnowledge(setKnowledgeEntries);
+       return () => unsubscribe();
+    }
   }, [role]);
 
   // Effect 3: Auto-tab switching when role changes (UX improvement)
@@ -283,6 +295,7 @@ const App: React.FC = () => {
           setShowPreLoginModal={setShowPreLoginModal}
           syncActive={t.syncActive}
           loginText={t.login}
+          onOpenAri={() => setIsAriGlobalOpen(true)}
         />
 
         {showPreLoginModal && (
@@ -325,6 +338,7 @@ const App: React.FC = () => {
               onSetActiveCourse={setActiveCourseId}
               onSaveProfile={async (updated: Student) => { await saveStudent(updated); }}
               onUploadAvatar={async (file: File) => uploadFile(file, `students/${user?.uid}/avatar_${Date.now()}`)}
+              onStartCourse={() => setActiveTab('live-assistant')}
             />
           )}
           {activeTab === 'courses-admin' && (role === 'admin' || role === 'specialist') && (
@@ -350,9 +364,26 @@ const App: React.FC = () => {
               onUploadAvatar={async (file: File) => uploadFile(file, `staff/${Date.now()}`)}
             />
           )}
-          {activeTab === 'live-assistant' && role !== 'guest' && <LiveAssistant lang={language as 'uk' | 'en'} activeCourse={activeCourse || undefined} studentName={user?.displayName} />}
+          {activeTab === 'live-assistant' && role !== 'guest' && <LiveAssistant lang={language} activeCourse={activeCourse || undefined} studentName={user?.displayName} />}
           {activeTab === 'guest-chat' && <GuestChat lang={language} courses={courses} onPurchase={saveInvoiceToDB} onNavigate={setActiveTab} />}
         </div>
+        
+        {role !== 'guest' && (
+           <GlobalAssistant
+              isOpen={isAriGlobalOpen}
+              onClose={() => setIsAriGlobalOpen(false)}
+              lang={language}
+              role={role}
+              activeTab={activeTab}
+              onNavigate={setActiveTab}
+              studentName={user?.displayName || undefined}
+              courses={courses}
+              students={students}
+              staff={staff}
+              invoices={invoices}
+              knowledgeEntries={knowledgeEntries}
+           />
+        )}
       </main>
     </div>
   );

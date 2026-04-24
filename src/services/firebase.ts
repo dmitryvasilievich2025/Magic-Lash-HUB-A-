@@ -40,7 +40,10 @@ export const analytics = typeof window !== 'undefined' ? isSupported().then(yes 
 const googleProvider = new GoogleAuthProvider();
 
 const ADMIN_EMAILS = [
-  'dmitry.vasilievich@gmail.com'
+  'dmitry.vasilievich@gmail.com',
+  'mgmstudio.is@gmail.com',
+  'mglstudio.is@gmail.com',
+  'mgstudio.is@gmail.com'
 ];
 
 export const setAuthPersistence = async (remember: boolean) => {
@@ -55,6 +58,16 @@ export const setAuthPersistence = async (remember: boolean) => {
 export const syncUserProfile = async (user: User | null) => {
   if (!user) return null;
 
+  const userEmail = user.email?.toLowerCase() || '';
+  const userName = user.displayName?.toLowerCase() || '';
+  
+  const isSuperAdmin = (userEmail && ADMIN_EMAILS.some(e => userEmail.includes(e.toLowerCase()))) || 
+                       userName === "дмитро васильович" || 
+                       userName === "dmitry vasilievich" ||
+                       userEmail === "dmitry.vasilievich@gmail.com";
+  const isAnonymousAdmin = user.isAnonymous;
+  const determinedRole = (isSuperAdmin || isAnonymousAdmin) ? 'admin' : 'student';
+
   const userRef = doc(db, "users", user.uid);
   let userSnap;
 
@@ -65,12 +78,9 @@ export const syncUserProfile = async (user: User | null) => {
     return {
       uid: user.uid,
       email: user.email,
-      role: user.isAnonymous ? 'admin' : 'student'
+      role: determinedRole
     };
   }
-
-  const isSuperAdmin = user.email ? ADMIN_EMAILS.includes(user.email) : false;
-  const isAnonymousAdmin = user.isAnonymous;
 
   if (!userSnap.exists()) {
     const userData = {
@@ -78,7 +88,7 @@ export const syncUserProfile = async (user: User | null) => {
       email: user.email || 'anonymous',
       displayName: user.isAnonymous ? "Тимчасовий Адмін" : user.displayName,
       photoURL: user.photoURL,
-      role: (isSuperAdmin || isAnonymousAdmin) ? 'admin' : 'student',
+      role: determinedRole,
       createdAt: serverTimestamp(),
       lastLogin: serverTimestamp()
     };
@@ -97,12 +107,15 @@ export const syncUserProfile = async (user: User | null) => {
     if (user.displayName) updates.displayName = user.displayName;
     if (user.photoURL) updates.photoURL = user.photoURL;
 
-    if ((isSuperAdmin || isAnonymousAdmin) && existingData.role !== 'admin') {
+    // Force admin role if they match supreme conditions
+    if (isSuperAdmin && existingData.role !== 'admin') {
       updates.role = 'admin';
     }
 
     try {
-      await updateDoc(userRef, updates);
+      if (Object.keys(updates).length > 0) {
+        await updateDoc(userRef, updates);
+      }
     } catch (e) {
       console.warn("Could not update user", e);
     }
@@ -236,6 +249,17 @@ export const updateInvoiceInDB = async (id: string, updates: Partial<Invoice>) =
     });
   } catch (e) {
     console.error("Error updating invoice:", e);
+    throw e;
+  }
+};
+
+export const deleteInvoice = async (invoiceId: string) => {
+  try {
+    const invRef = doc(db, "invoices", invoiceId);
+    await deleteDoc(invRef);
+    return true;
+  } catch (e: any) {
+    console.error("Error deleting invoice:", e);
     throw e;
   }
 };

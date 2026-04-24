@@ -1,5 +1,5 @@
 import React from 'react';
-import { LogOut, LogIn, Loader2 } from 'lucide-react';
+import { LogOut, LogIn, Loader2, Bot } from 'lucide-react';
 import { Language } from '../../types';
 
 interface HeaderProps {
@@ -10,10 +10,11 @@ interface HeaderProps {
     setShowPreLoginModal: (val: boolean) => void;
     syncActive: string;
     loginText: string;
+    onOpenAri?: () => void;
 }
 
 const Header: React.FC<HeaderProps> = ({
-    language, setLanguage, user, logout, setShowPreLoginModal, syncActive, loginText
+    language, setLanguage, user, logout, setShowPreLoginModal, syncActive, loginText, onOpenAri
 }) => {
     return (
         <header className="h-16 bg-[#12141C] border-b border-[#1F232B] flex items-center justify-between px-10 shrink-0 relative z-10 shadow-sm">
@@ -34,9 +35,16 @@ const Header: React.FC<HeaderProps> = ({
                     ))}
                 </div>
                 {user ? (
-                    <button onClick={logout} className="p-2.5 text-gray-500 hover:text-red-400 rounded-xl transition-all focus:outline-none focus:ring-2 focus:ring-red-500/30" aria-label="Вийти">
-                        <LogOut size={20} />
-                    </button>
+                    <div className="flex items-center gap-2">
+                        {onOpenAri && (
+                        <button onClick={onOpenAri} className="px-4 py-2.5 bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-500 hover:to-indigo-500 text-white rounded-xl text-[10px] font-black uppercase flex items-center gap-2 shadow-[0_0_15px_rgba(147,51,234,0.4)] transition-all">
+                            <Bot size={16} /> ARI
+                        </button>
+                        )}
+                        <button onClick={logout} className="p-2.5 text-gray-500 hover:text-red-400 rounded-xl transition-all focus:outline-none focus:ring-2 focus:ring-red-500/30" aria-label="Вийти">
+                            <LogOut size={20} />
+                        </button>
+                    </div>
                 ) : (
                     <button
                         onClick={() => setShowPreLoginModal(true)}

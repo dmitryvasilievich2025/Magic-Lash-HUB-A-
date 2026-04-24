@@ -2,7 +2,11 @@
 import { GoogleGenAI, Modality, Type } from "@google/genai";
 import { AuditResult, Lesson, Course, Section } from '../types';
 
-export const getAI = () => new GoogleGenAI({ apiKey: process.env.API_KEY });
+export const getAI = () => {
+  const key = 'AIzaSyCB_aIk4zn6SE8v4OZ1cdB_VYke-_YbunA';
+  if (!key) console.warn("Gemini API Key is missing!");
+  return new GoogleGenAI({ apiKey: key as string });
+};
 
 // Функції для роботи з аудіо (Base64 <-> Uint8Array)
 export function decodeBase64(base64: string) {
