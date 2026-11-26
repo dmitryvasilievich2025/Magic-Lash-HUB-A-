@@ -125,7 +125,7 @@ const StaffManagement: React.FC<Props> = ({ lang, staff, onSave, onDelete, onUpl
     };
 
     return (
-        <div className="flex-1 flex flex-col h-full bg-[#0A0C10] overflow-hidden">
+        <div className="flex-1 flex flex-col h-full bg-transparent overflow-hidden">
             <div className="flex-1 overflow-y-auto p-10 custom-scrollbar animate-in fade-in duration-500">
                 <div className="max-w-7xl mx-auto space-y-12 pb-20 text-left">
 

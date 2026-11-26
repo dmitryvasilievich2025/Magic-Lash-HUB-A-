@@ -2,8 +2,20 @@ import os
 import google.generativeai as genai
 from typing import List, Dict, Optional
 
-# РОБОЧИЙ КЛЮЧ З ПРОЕКТУ
-WORKING_API_KEY = "AIzaSyCB_aIk4zn6SE8v4OZ1cdB_VYke-_YbunA"
+# Отримання API ключа зі змінних середовища
+def _get_api_key() -> str:
+    key = os.getenv("GEMINI_API_KEY")
+    if not key:
+        env_path = os.path.join(os.path.dirname(os.path.dirname(__file__)), ".env.local")
+        if os.path.exists(env_path):
+            with open(env_path, "r", encoding="utf-8") as f:
+                for line in f:
+                    if line.startswith("GEMINI_API_KEY="):
+                        key = line.strip().split("=", 1)[1]
+                        break
+    return key or ""
+
+WORKING_API_KEY = _get_api_key()
 
 class GeminiClient:
     def __init__(self, api_key: Optional[str] = None):

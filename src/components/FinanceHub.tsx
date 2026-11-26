@@ -153,14 +153,18 @@ const FinanceHub: React.FC<Props> = ({ invoices, userRole = 'admin', studentName
     if (!inv) return;
 
     const amount = Number(paymentForm.amount);
+    if (!amount || amount <= 0) {
+      alert('Введіть коректну суму оплати (більше 0)');
+      return;
+    }
     const newPayment: PaymentRecord = {
-      id: `PAY - ${Date.now()} `,
+      id: `PAY-${Date.now()}`,
       amount,
       date: paymentForm.date,
       note: paymentForm.note
     };
 
-    const updatedPayments = [...inv.payments, newPayment];
+    const updatedPayments = [...(inv.payments || []), newPayment];
     const totalPaid = updatedPayments.reduce((sum, p) => sum + p.amount, 0);
     let status: Invoice['status'] = 'partial';
     if (totalPaid >= inv.total) status = 'paid';
@@ -181,7 +185,7 @@ const FinanceHub: React.FC<Props> = ({ invoices, userRole = 'admin', studentName
 
     if (!window.confirm('Ви впевнені, що хочете видалити цей платіж? Це змінить баланс та статус інвойсу.')) return;
 
-    const updatedPayments = historyInvoice.payments.filter(p => p.id !== paymentId);
+    const updatedPayments = (historyInvoice.payments || []).filter(p => p.id !== paymentId);
     const newPaid = updatedPayments.reduce((sum, p) => sum + p.amount, 0);
 
     let newStatus: Invoice['status'] = 'partial';
@@ -213,7 +217,7 @@ const FinanceHub: React.FC<Props> = ({ invoices, userRole = 'admin', studentName
   );
 
   const totalPaid = filteredInvoices.reduce((a, b) => a + b.paid, 0);
-  const totalDebt = filteredInvoices.reduce((a, b) => a + (b.total - b.paid), 0);
+  const totalDebt = filteredInvoices.reduce((a, b) => a + Math.max(0, b.total - b.paid), 0);
 
   // Chart Data Calculation
   const chartData = useMemo(() => {
@@ -237,7 +241,7 @@ const FinanceHub: React.FC<Props> = ({ invoices, userRole = 'admin', studentName
       }
 
       // Revenue: Calculated based on actual Payment Dates
-      inv.payments.forEach(p => {
+      (inv.payments || []).forEach(p => {
         const payDate = new Date(p.date);
         if (payDate.getFullYear() === currentYear) {
           const monthIdx = payDate.getMonth();
@@ -250,7 +254,7 @@ const FinanceHub: React.FC<Props> = ({ invoices, userRole = 'admin', studentName
   }, [invoices, lang]);
 
   return (
-    <div className="flex-1 flex flex-col h-full bg-[#0A0C10] text-left animate-in fade-in">
+    <div className="flex-1 flex flex-col h-full bg-transparent text-left animate-in fade-in">
       <header className="h-20 bg-[#12141C] border-b border-[#1F232B] flex items-center justify-between px-10 shrink-0">
         <div>
           <h2 className="text-[10px] font-black uppercase tracking-[0.2em] text-gray-500">{t.title}</h2>
@@ -353,34 +357,43 @@ const FinanceHub: React.FC<Props> = ({ invoices, userRole = 'admin', studentName
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#1F232B]">
-                  {filteredInvoices.map(inv => (
-                    <tr key={inv.id} className="hover:bg-white/5 transition-all group">
-                      <td className="px-10 py-6 font-black uppercase text-xs text-gray-200">{inv.student}</td>
-                      <td className="px-10 py-6">
-                        <div className="text-xs font-bold text-gray-400">{inv.course}</div>
-                        {inv.instructorName && <div className="text-[10px] text-gray-500 font-bold mt-1 uppercase tracking-wider">{inv.instructorName}</div>}
-                      </td>
-                      <td className="px-10 py-6 text-xs font-black text-right text-white">${inv.total}</td>
-                      <td className={`px - 10 py - 6 text - xs font - black text - right ${inv.total - inv.paid > 0 ? 'text-red-400' : 'text-green-400'} `}>
-                        ${(inv.total - inv.paid).toLocaleString()}
-                      </td>
-                      <td className="px-10 py-6 text-center">
-                        <span className={`px - 4 py - 1.5 rounded - full text - [8px] font - black uppercase tracking - widest ${inv.status === 'paid' ? 'bg-green-500/10 text-green-400 border border-green-500/20' :
-                          inv.status === 'partial' ? 'bg-yellow-500/10 text-yellow-400 border border-yellow-500/20' :
-                            'bg-red-500/10 text-red-400 border border-red-500/20'
-                          } `}>
-                          {t.statuses[inv.status]}
-                        </span>
-                      </td>
-                      <td className="px-10 py-6 text-center">
-                        <div className="flex items-center justify-center gap-2">
-                          <button onClick={() => { setEditingInvoice(inv); setInvoiceForm({ student: inv.student, instructorName: inv.instructorName || '', course: inv.course, total: inv.total.toString(), dueDate: inv.dueDate }); setIsEditModalOpen(true); }} title="Редагувати" aria-label="Редагувати інвойс" className="p-2.5 bg-white/5 rounded-xl text-gray-500 hover:text-purple-400 transition-all"><Edit3 size={16} /></button>
-                          <button onClick={() => { setCurrentInvoiceId(inv.id); setIsPaymentModalOpen(true); }} title="Додати оплату" aria-label="Додати оплату" className="p-2.5 bg-white/5 rounded-xl text-gray-500 hover:text-green-400 transition-all"><DollarSign size={16} /></button>
-                          <button onClick={() => { setHistoryInvoice(inv); setIsHistoryModalOpen(true); }} title="Історія оплат" aria-label="Історія оплат" className="p-2.5 bg-white/5 rounded-xl text-gray-500 hover:text-blue-400 transition-all"><History size={16} /></button>
-                        </div>
-                      </td>
-                    </tr>
-                  ))}
+                  {filteredInvoices.map(inv => {
+                    const effectiveStatus: Invoice['status'] =
+                      (inv.status !== 'paid' && inv.dueDate && new Date(inv.dueDate) < new Date())
+                        ? 'overdue'
+                        : inv.status;
+                    const debt = Math.max(0, inv.total - inv.paid);
+                    return (
+                      <tr key={inv.id} className="hover:bg-white/5 transition-all group">
+                        <td className="px-10 py-6 font-black uppercase text-xs text-gray-200">{inv.student}</td>
+                        <td className="px-10 py-6">
+                          <div className="text-xs font-bold text-gray-400">{inv.course}</div>
+                          {inv.instructorName && <div className="text-[10px] text-gray-500 font-bold mt-1 uppercase tracking-wider">{inv.instructorName}</div>}
+                        </td>
+                        <td className="px-10 py-6 text-xs font-black text-right text-white">${inv.total}</td>
+                        <td className={`px-10 py-6 text-xs font-black text-right ${debt > 0 ? 'text-red-400' : 'text-green-400'}`}>
+                          ${debt.toLocaleString()}
+                        </td>
+                        <td className="px-10 py-6 text-center">
+                          <span className={`px-4 py-1.5 rounded-full text-[8px] font-black uppercase tracking-widest ${
+                            effectiveStatus === 'paid'    ? 'bg-green-500/10 text-green-400 border border-green-500/20' :
+                            effectiveStatus === 'partial' ? 'bg-yellow-500/10 text-yellow-400 border border-yellow-500/20' :
+                            effectiveStatus === 'overdue' ? 'bg-orange-500/10 text-orange-400 border border-orange-500/20' :
+                                                           'bg-red-500/10 text-red-400 border border-red-500/20'
+                          }`}>
+                            {t.statuses[effectiveStatus] ?? effectiveStatus}
+                          </span>
+                        </td>
+                        <td className="px-10 py-6 text-center">
+                          <div className="flex items-center justify-center gap-2">
+                            <button onClick={() => { setEditingInvoice(inv); setInvoiceForm({ student: inv.student, instructorName: inv.instructorName || '', course: inv.course, total: inv.total.toString(), dueDate: inv.dueDate }); setIsEditModalOpen(true); }} title="Редагувати" aria-label="Редагувати інвойс" className="p-2.5 bg-white/5 rounded-xl text-gray-500 hover:text-purple-400 transition-all"><Edit3 size={16} /></button>
+                            <button onClick={() => { setCurrentInvoiceId(inv.id); setIsPaymentModalOpen(true); }} title="Додати оплату" aria-label="Додати оплату" className="p-2.5 bg-white/5 rounded-xl text-gray-500 hover:text-green-400 transition-all"><DollarSign size={16} /></button>
+                            <button onClick={() => { setHistoryInvoice(inv); setIsHistoryModalOpen(true); }} title="Історія оплат" aria-label="Історія оплат" className="p-2.5 bg-white/5 rounded-xl text-gray-500 hover:text-blue-400 transition-all"><History size={16} /></button>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>

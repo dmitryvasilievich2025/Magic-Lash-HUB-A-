@@ -5,6 +5,7 @@ import {
   Mail, User, ChevronDown, Loader2, Trophy, Clock, MessageSquare, Phone, Target, Play, Bot, EyeOff, Instagram, BookOpen
 } from 'lucide-react';
 import { Course, Invoice, TabType, Language, UserRole } from '../types';
+import ParallaxCard from './ui/ParallaxCard';
 
 interface Props {
   courses: Course[];
@@ -205,7 +206,7 @@ const Showcase: React.FC<Props> = ({ courses, onPurchase, onNavigate, lang, user
   };
 
   return (
-    <div className="flex-1 overflow-y-auto bg-[#0A0C10] p-10 custom-scrollbar animate-in fade-in duration-700">
+    <div className="flex-1 overflow-y-auto bg-transparent p-10 custom-scrollbar animate-in fade-in duration-700">
       <div className="max-w-6xl mx-auto space-y-12 pb-20">
         <div className="text-center space-y-4">
           <div className="inline-flex items-center gap-2 px-4 py-2 bg-purple-500/10 text-purple-400 rounded-full text-[10px] font-black uppercase tracking-widest border border-purple-500/20">
@@ -215,25 +216,27 @@ const Showcase: React.FC<Props> = ({ courses, onPurchase, onNavigate, lang, user
           <p className="text-gray-400 max-w-2xl mx-auto font-medium">{t.subtitle}</p>
         </div>
 
-        <div className="bg-gradient-to-r from-[#1F232B] to-[#12141C] border border-[#2D333D] rounded-[2.5rem] p-8 md:p-10 flex flex-col md:flex-row items-center justify-between gap-8 relative overflow-hidden group hover:border-purple-500/30 transition-all">
-           <div className="absolute top-0 right-0 w-64 h-64 bg-purple-600/10 blur-[80px] rounded-full pointer-events-none group-hover:bg-purple-600/20 transition-all" />
-           <div className="flex items-center gap-6 relative z-10 text-left">
-              <div className="w-16 h-16 bg-gradient-to-br from-purple-600 to-indigo-600 rounded-2xl flex items-center justify-center text-white shadow-xl shadow-purple-900/30 shrink-0">
-                 <Bot size={32} />
-              </div>
-              <div className="space-y-1">
-                 <h3 className="text-xl font-black text-white uppercase tracking-tight">{t.bannerTitle}</h3>
-                 <p className="text-gray-400 text-sm font-medium max-w-md">{t.bannerSub}</p>
-              </div>
-           </div>
-           <button 
-              onClick={() => onNavigate('guest-chat')}
-              className="px-8 py-4 bg-white text-black hover:bg-gray-100 rounded-2xl font-black uppercase text-xs tracking-widest shadow-xl transition-all flex items-center gap-3 active:scale-95 shrink-0 group/btn"
-           >
-              <MessageSquare size={16} className="text-purple-600 group-hover/btn:scale-110 transition-transform" />
-              {t.askButton}
-           </button>
-        </div>
+        <ParallaxCard maxTilt={4} className="rounded-[2.5rem]">
+          <div className="bg-gradient-to-r from-[#1F232B]/90 to-[#12141C]/90 backdrop-blur-xl border border-[#2D333D] rounded-[2.5rem] p-8 md:p-10 flex flex-col md:flex-row items-center justify-between gap-8 relative overflow-hidden group hover:border-purple-500/40 transition-all shadow-2xl">
+             <div className="absolute top-0 right-0 w-64 h-64 bg-purple-600/10 blur-[80px] rounded-full pointer-events-none group-hover:bg-purple-600/25 transition-all" />
+             <div className="flex items-center gap-6 relative z-10 text-left">
+                <div className="w-16 h-16 bg-gradient-to-br from-purple-600 to-indigo-600 rounded-2xl flex items-center justify-center text-white shadow-xl shadow-purple-900/30 shrink-0 group-hover:scale-105 transition-transform">
+                   <Bot size={32} />
+                </div>
+                <div className="space-y-1">
+                   <h3 className="text-xl font-black text-white uppercase tracking-tight">{t.bannerTitle}</h3>
+                   <p className="text-gray-400 text-sm font-medium max-w-md">{t.bannerSub}</p>
+                </div>
+             </div>
+             <button 
+                onClick={() => onNavigate('guest-chat')}
+                className="px-8 py-4 bg-white text-black hover:bg-gray-100 rounded-2xl font-black uppercase text-xs tracking-widest shadow-xl transition-all flex items-center gap-3 active:scale-95 shrink-0 group/btn"
+             >
+                <MessageSquare size={16} className="text-purple-600 group-hover/btn:scale-110 transition-transform" />
+                {t.askButton}
+             </button>
+          </div>
+        </ParallaxCard>
 
         {isLoading ? (
           <div className="flex flex-col items-center justify-center py-20 gap-6 opacity-40">
@@ -243,56 +246,58 @@ const Showcase: React.FC<Props> = ({ courses, onPurchase, onNavigate, lang, user
         ) : visibleCourses.length > 0 ? (
           <div className="grid grid-cols-1 md:grid-cols-3 gap-8 text-left">
             {visibleCourses.map((product) => (
-              <div key={product.id} className="bg-[#12141C] rounded-[3.5rem] overflow-hidden border border-[#1F232B] shadow-2xl hover:shadow-purple-500/10 transition-all group flex flex-col h-full hover:-translate-y-2 duration-500 relative">
-                {!product.isPublished && (
-                   <div className="absolute top-4 left-4 z-30 px-3 py-1 bg-red-500/20 border border-red-500/50 text-red-400 rounded-lg text-[9px] font-black uppercase flex items-center gap-1 backdrop-blur-md">
-                     <EyeOff size={10} /> {t.draft}
-                   </div>
-                )}
-                
-                <div 
-                  className="h-64 relative overflow-hidden cursor-pointer group/media"
-                  onMouseEnter={handleVideoHover}
-                  onMouseLeave={handleVideoLeave}
-                  onClick={() => handleDetailsClick(product)}
-                >
-                  <img 
-                    src={product.image} 
-                    className={`w-full h-full object-cover group-hover/media:scale-110 transition-transform duration-1000 group-hover/media:opacity-100 relative z-0 ${product.isPublished ? 'opacity-60' : 'opacity-30 grayscale'}`} 
-                    alt={product.title} 
-                    onError={handleImageError}
-                  />
-                  {product.previewVideo && (
-                    <video 
-                      src={product.previewVideo}
-                      muted
-                      loop
-                      playsInline
-                      className="absolute inset-0 w-full h-full object-cover z-10 opacity-0 group-hover/media:opacity-100 transition-opacity duration-500 pointer-events-none"
-                    />
+              <ParallaxCard key={product.id} maxTilt={6} className="h-full rounded-[3.5rem]">
+                <div className="bg-[#12141C]/90 backdrop-blur-xl rounded-[3.5rem] overflow-hidden border border-[#1F232B] shadow-2xl hover:border-purple-500/40 transition-colors group flex flex-col h-full relative">
+                  {!product.isPublished && (
+                     <div className="absolute top-4 left-4 z-30 px-3 py-1 bg-red-500/20 border border-red-500/50 text-red-400 rounded-lg text-[9px] font-black uppercase flex items-center gap-1 backdrop-blur-md">
+                       <EyeOff size={10} /> {t.draft}
+                     </div>
                   )}
-                  <div className={`absolute top-6 right-6 z-20 bg-[#12141C]/90 backdrop-blur-md px-5 py-2.5 rounded-2xl font-black text-sm border border-white/10 ${product.isExtensionCourse ? 'text-purple-400' : 'text-yellow-500'} shadow-xl`}>
-                    ${product.price}
+                  
+                  <div 
+                    className="h-64 relative overflow-hidden cursor-pointer group/media"
+                    onMouseEnter={handleVideoHover}
+                    onMouseLeave={handleVideoLeave}
+                    onClick={() => handleDetailsClick(product)}
+                  >
+                    <img 
+                      src={product.image} 
+                      className={`w-full h-full object-cover group-hover/media:scale-110 transition-transform duration-1000 group-hover/media:opacity-100 relative z-0 ${product.isPublished ? 'opacity-60' : 'opacity-30 grayscale'}`} 
+                      alt={product.title} 
+                      onError={handleImageError}
+                    />
+                    {product.previewVideo && (
+                      <video 
+                        src={product.previewVideo}
+                        muted
+                        loop
+                        playsInline
+                        className="absolute inset-0 w-full h-full object-cover z-10 opacity-0 group-hover/media:opacity-100 transition-opacity duration-500 pointer-events-none"
+                      />
+                    )}
+                    <div className={`absolute top-6 right-6 z-20 bg-[#12141C]/90 backdrop-blur-md px-5 py-2.5 rounded-2xl font-black text-sm border border-white/10 ${product.isExtensionCourse ? 'text-purple-400' : 'text-yellow-500'} shadow-xl`}>
+                      ${product.price}
+                    </div>
+                  </div>
+                  <div className="p-8 space-y-4 flex flex-col flex-1">
+                    <h3 className={`text-xl font-black text-gray-100 transition-colors ${product.isExtensionCourse ? 'group-hover:text-purple-400' : 'group-hover:text-yellow-500'}`}>
+                      {product.title}
+                    </h3>
+                    <p className="text-gray-400 text-sm leading-relaxed line-clamp-2 font-medium flex-1">{product.description}</p>
+                    <div className="grid grid-cols-2 gap-3 mt-4">
+                      <button onClick={() => handleDetailsClick(product)} className="py-4 bg-[#1F232B] text-gray-300 rounded-2xl font-black uppercase text-[10px] tracking-widest hover:bg-[#2D333D] transition-all">
+                        {t.details}
+                      </button>
+                      <button 
+                        onClick={() => setSelectedProduct(product)}
+                        className={`py-4 ${product.isExtensionCourse ? 'bg-purple-600 shadow-purple-500/20 hover:bg-purple-700' : 'bg-yellow-600 shadow-yellow-500/20 hover:bg-yellow-700'} text-white rounded-2xl font-black uppercase text-[10px] tracking-widest shadow-lg transition-all flex items-center justify-center gap-2`}
+                      >
+                        <CreditCard size={14} /> {t.buy}
+                      </button>
+                    </div>
                   </div>
                 </div>
-                <div className="p-8 space-y-4 flex flex-col flex-1">
-                  <h3 className={`text-xl font-black text-gray-100 transition-colors ${product.isExtensionCourse ? 'group-hover:text-purple-400' : 'group-hover:text-yellow-500'}`}>
-                    {product.title}
-                  </h3>
-                  <p className="text-gray-400 text-sm leading-relaxed line-clamp-2 font-medium flex-1">{product.description}</p>
-                  <div className="grid grid-cols-2 gap-3 mt-4">
-                    <button onClick={() => handleDetailsClick(product)} className="py-4 bg-[#1F232B] text-gray-300 rounded-2xl font-black uppercase text-[10px] tracking-widest hover:bg-[#2D333D] transition-all">
-                      {t.details}
-                    </button>
-                    <button 
-                      onClick={() => setSelectedProduct(product)}
-                      className={`py-4 ${product.isExtensionCourse ? 'bg-purple-600 shadow-purple-500/20 hover:bg-purple-700' : 'bg-yellow-600 shadow-yellow-500/20 hover:bg-yellow-700'} text-white rounded-2xl font-black uppercase text-[10px] tracking-widest shadow-lg transition-all flex items-center justify-center gap-2`}
-                    >
-                      <CreditCard size={14} /> {t.buy}
-                    </button>
-                  </div>
-                </div>
-              </div>
+              </ParallaxCard>
             ))}
           </div>
         ) : (

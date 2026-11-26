@@ -195,7 +195,7 @@ const SpecialistDashboard: React.FC<Props> = ({ courses, invoices, students, lan
   }, [students, filters]);
 
   return (
-    <div className="flex-1 flex flex-col h-full bg-[#0A0C10] overflow-hidden text-left">
+    <div className="flex-1 flex flex-col h-full bg-transparent overflow-hidden text-left">
       <div className="flex-1 overflow-y-auto p-10 custom-scrollbar animate-in fade-in duration-700">
         <div className="max-w-7xl mx-auto space-y-12 pb-20">
           <div className="flex flex-col md:flex-row items-center justify-between gap-8 mb-10">

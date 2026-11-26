@@ -2,10 +2,32 @@
 import { GoogleGenAI, Modality, Type } from "@google/genai";
 import { AuditResult, Lesson, Course, Section } from '../types';
 
+export const getGeminiApiKey = (): string => {
+  let key = '';
+  try {
+    if (typeof process !== 'undefined' && process.env) {
+      key = process.env.API_KEY || process.env.GEMINI_API_KEY || '';
+    }
+  } catch (e) {}
+
+  if (!key) {
+    try {
+      if (typeof import.meta !== 'undefined' && (import.meta as any).env) {
+        key = (import.meta as any).env.VITE_GEMINI_API_KEY || (import.meta as any).env.GEMINI_API_KEY || '';
+      }
+    } catch (e) {}
+  }
+
+  if (!key) {
+    console.warn("Gemini API Key is missing! Check GEMINI_API_KEY in .env.local");
+  }
+  return key;
+};
+
 export const getAI = () => {
-  const key = 'AIzaSyCB_aIk4zn6SE8v4OZ1cdB_VYke-_YbunA';
+  const key = getGeminiApiKey();
   if (!key) console.warn("Gemini API Key is missing!");
-  return new GoogleGenAI({ apiKey: key as string });
+  return new GoogleGenAI({ apiKey: key });
 };
 
 // Функції для роботи з аудіо (Base64 <-> Uint8Array)
@@ -415,7 +437,8 @@ export const generateEducationalVideo = async (prompt: string, imageBase64?: str
   if (!downloadLink) throw new Error("Video generation failed: No download link provided");
 
   try {
-    const response = await fetch(`${downloadLink}&key=${process.env.API_KEY}`);
+    const apiKey = getGeminiApiKey();
+    const response = await fetch(`${downloadLink}&key=${apiKey}`);
     if (!response.ok) {
       const errText = await response.text();
       throw new Error(`Failed to download generated video: ${response.status} ${errText}`);

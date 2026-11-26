@@ -17,6 +17,7 @@ import GlobalAssistant from './components/GlobalAssistant';
 import Header from './components/layout/Header';
 import Sidebar from './components/layout/Sidebar';
 import AuthModal from './components/auth/AuthModal';
+import ParallaxBackground from './components/ui/ParallaxBackground';
 import { getTranslations } from './constants/translations';
 import { getSidebarItems } from './config/navigation';
 import {
@@ -286,8 +287,12 @@ const App: React.FC = () => {
         roleMeta={roleMeta}
       />
 
-      <main className="flex-1 flex flex-col min-w-0 min-h-0 h-full relative" role="main">
-        <Header
+      <main className="flex-1 flex flex-col min-w-0 min-h-0 h-full relative overflow-hidden" role="main">
+        {/* Global Multi-layer 60fps Interactive Parallax Background */}
+        <ParallaxBackground className="absolute inset-0 z-0 pointer-events-none" />
+
+        <div className="relative z-10 flex flex-col h-full min-w-0 min-h-0">
+          <Header
           language={language}
           setLanguage={setLanguage}
           user={user}
@@ -384,6 +389,7 @@ const App: React.FC = () => {
               knowledgeEntries={knowledgeEntries}
            />
         )}
+        </div>
       </main>
     </div>
   );

@@ -1,8 +1,8 @@
-import React, { useState, useRef, useEffect, useMemo } from 'react';
+﻿import React, { useState, useRef, useEffect, useMemo } from 'react';
 import { Mic, MicOff, MessageCircle, Loader2, X, Send, Paperclip } from 'lucide-react';
 import { GoogleGenAI, Modality, LiveServerMessage } from '@google/genai';
 import { GoogleGenerativeAI } from '@google/generative-ai';
-import { encodeBase64, decodeBase64, decodeAudioData } from '../services/gemini';
+import { encodeBase64, decodeBase64, decodeAudioData, getGeminiApiKey } from '../services/gemini';
 import { getTranslations } from '../constants/translations';
 import { Language, UserRole, TabType, Student, Course, StaffMember, Invoice } from '../types';
 import { KnowledgeEntry } from '../types/rag';
@@ -60,7 +60,6 @@ const GlobalAssistant: React.FC<Props> = ({ isOpen, onClose, lang, role, activeT
   const processorRef = useRef<ScriptProcessorNode | null>(null);
   const voiceTimeoutRef = useRef<NodeJS.Timeout | null>(null);
   const userTranscriptAccumulatorRef = useRef<string>('');
-  const WORKING_API_KEY = 'AIzaSyCB_aIk4zn6SE8v4OZ1cdB_VYke-_YbunA';
 
   useEffect(() => {
     isActiveRef.current = isActive;
@@ -151,22 +150,25 @@ const GlobalAssistant: React.FC<Props> = ({ isOpen, onClose, lang, role, activeT
       4. Staff Management:
          - Create/Add: {"action": "ADD_STAFF", "payload": {"name": "Ім'я", "role": "instructor"}}
          - Edit: {"action": "EDIT_STAFF", "payload": {"id": "ID", "name": "Нове ім'я", "role": "manager"}}
-         - Delete: {"action": "DELETE_STAFF", "payload": {"id": "ID"}}
+         - Delete: {"action": "DELETE_STAFF", "payload": {"id": "ID", "name": "Ім'я (якщо ID невідомий)"}}
+         - Assign course: {"action": "ASSIGN_STAFF_COURSE", "payload": {"staffId": "ID", "name": "Ім'я"}}
+         - Unassign course: {"action": "UNASSIGN_STAFF_COURSE", "payload": {"staffId": "ID", "name": "Ім'я"}}
       5. Finance (Invoices):
          - Create: {"action": "ADD_INVOICE", "payload": {"student": "Ім'я", "course": "Курс", "total": 1000, "paid": 200, "status": "partial", "dueDate": "YYYY-MM-DD"}}
+         - Record Payment: {"action": "ADD_PAYMENT", "payload": {"student": "Ім'я учня", "amount": 500, "note": "готівка"}}
          - Edit: {"action": "EDIT_INVOICE", "payload": {"id": "ID", "paid": 500, "status": "paid"}}
-         - Delete: {"action": "DELETE_INVOICE", "payload": {"id": "ID"}}
+         - Delete: {"action": "DELETE_INVOICE", "payload": {"id": "ID", "student": "Ім'я (якщо ID невідомий)"}}
       6. Knowledge Base:
          - Add: {"action": "ADD_KNOWLEDGE", "payload": {"title": "Назва", "content": "Текст статті", "category": "General"}}
          - Edit: {"action": "EDIT_KNOWLEDGE", "payload": {"id": "ID", "title": "Нова назва"}}
          - Delete: {"action": "DELETE_KNOWLEDGE", "payload": {"id": "ID"}}
 
       CURRENT DATABASE KNOWLEDGE (Use these precise IDs for Edit/Delete):
-      Students: ${students.length > 0 ? students.map(s => `[ID: ${s.id}] ${s.name}`).join(' | ') : 'Empty'}
-      Courses: ${courses.length > 0 ? courses.map(c => `[ID: ${c.id}] ${c.title}`).join(' | ') : 'Empty'}
-      Staff: ${staff.length > 0 ? staff.map(st => `[ID: ${st.id}] ${st.name} (${st.role})`).join(' | ') : 'Empty'}
-      Invoices (Recent): ${invoices.slice(0, 5).map(i => `[ID: ${i.id}] ${i.student} - ${i.total}`).join(' | ')}
-      Knowledge entries: ${knowledgeEntries.slice(0, 10).map(k => `[ID: ${k.id}] ${k.title}`).join(' | ')}
+      Students: ${students.length > 0 ? students.slice(0, 30).map(s => `[ID: ${s.id}] ${s.name}`).join(' | ') + (students.length > 30 ? ` (+${students.length - 30} more)` : '') : 'Empty'}
+      Courses: ${courses.length > 0 ? courses.slice(0, 20).map(c => `[ID: ${c.id}] ${c.title}`).join(' | ') + (courses.length > 20 ? ` (+${courses.length - 20} more)` : '') : 'Empty'}
+      Staff: ${staff.length > 0 ? staff.slice(0, 20).map(st => `[ID: ${st.id}] ${st.name} (${st.role})`).join(' | ') + (staff.length > 20 ? ` (+${staff.length - 20} more)` : '') : 'Empty'}
+      Invoices (Recent): ${invoices.length > 0 ? invoices.slice(0, 10).map(i => `[ID: ${i.id}] ${i.student} - ${i.total}`).join(' | ') : 'Empty'}
+      Knowledge entries: ${knowledgeEntries.length > 0 ? knowledgeEntries.slice(0, 15).map(k => `[ID: ${k.id}] ${k.title}`).join(' | ') : 'Empty'}
 
       Do NOT show the JSON to the user visually. Say something like "Я внесла зміни до бази даних" and secretly append the JSON block.
     `;
@@ -284,11 +286,11 @@ const GlobalAssistant: React.FC<Props> = ({ isOpen, onClose, lang, role, activeT
         }
       } else if (cmd.action === 'ADD_STAFF') {
         const stId = `st-${Date.now()}`;
-        const newStaff = { id: stId, name: cmd.payload.name || 'Staff', role: cmd.payload.role || 'specialist', joinedAt: new Date().toISOString() } as any;
+        const newStaff = { id: stId, name: cmd.payload.name || 'Staff', role: cmd.payload.role || 'instructor', joinedAt: new Date().toISOString() } as any;
         saveStaffMember(newStaff).catch(console.error);
         if (activeTabRef.current !== 'staff') onNavigate('staff');
       } else if (cmd.action === 'EDIT_STAFF') {
-        const existingStaff = normalizeMatch(currentStaff, cmd.payload.id);
+        const existingStaff = normalizeMatch(currentStaff, cmd.payload.id, cmd.payload.name);
         if (existingStaff) {
           const updated = { ...existingStaff, ...cmd.payload };
           updated.id = existingStaff.id;
@@ -296,21 +298,74 @@ const GlobalAssistant: React.FC<Props> = ({ isOpen, onClose, lang, role, activeT
           if (activeTabRef.current !== 'staff') onNavigate('staff');
         }
       } else if (cmd.action === 'DELETE_STAFF') {
-        const existingStaff = normalizeMatch(currentStaff, cmd.payload.id);
+        const existingStaff = normalizeMatch(currentStaff, cmd.payload.id, cmd.payload.name);
         if (existingStaff) {
           deleteStaffMember(existingStaff.id).catch(console.error);
+          if (activeTabRef.current !== 'staff') onNavigate('staff');
+        }
+      } else if (cmd.action === 'ASSIGN_STAFF_COURSE') {
+        const staffMember = normalizeMatch(currentStaff, cmd.payload.staffId, cmd.payload.name);
+        if (staffMember) {
+          const updated = { ...staffMember, courseCount: (staffMember.courseCount || 0) + 1 };
+          saveStaffMember(updated).catch(console.error);
+          if (activeTabRef.current !== 'staff') onNavigate('staff');
+        }
+      } else if (cmd.action === 'UNASSIGN_STAFF_COURSE') {
+        const staffMember = normalizeMatch(currentStaff, cmd.payload.staffId, cmd.payload.name);
+        if (staffMember) {
+          const updated = { ...staffMember, courseCount: Math.max(0, (staffMember.courseCount || 1) - 1) };
+          saveStaffMember(updated).catch(console.error);
           if (activeTabRef.current !== 'staff') onNavigate('staff');
         }
       } else if (cmd.action === 'SAVE_INVOICE' || cmd.action === 'ADD_INVOICE') {
         saveInvoiceToDB({ ...cmd.payload }).catch(console.error);
         if (activeTabRef.current !== 'finance') onNavigate('finance');
+      } else if (cmd.action === 'ADD_PAYMENT' || cmd.action === 'RECORD_PAYMENT') {
+        // Fuzzy-match invoice by id or student name
+        const normalizeInvoiceMatch = (list: any[], targetId?: string, targetStudent?: string) => {
+          if (targetId) {
+            const c = cleanId(targetId);
+            const direct = list.find((item: any) => cleanId(item.id) === c);
+            if (direct) return direct;
+          }
+          if (targetStudent) {
+            const s = targetStudent.toLowerCase().trim();
+            return list.find((item: any) => (item.student || '').toLowerCase().includes(s));
+          }
+          return null;
+        };
+        const payInv = normalizeInvoiceMatch(currentInvoices, cmd.payload.invoiceId, cmd.payload.student);
+        if (payInv) {
+          const amount = Number(cmd.payload.amount) || 0;
+          if (amount > 0) {
+            const newPayment = { id: `PAY-${Date.now()}`, amount, date: new Date().toISOString().split('T')[0], note: cmd.payload.note || '' };
+            const updatedPayments = [...(payInv.payments || []), newPayment];
+            const totalPaid = updatedPayments.reduce((s: number, p: any) => s + p.amount, 0);
+            const payStatus: 'paid' | 'partial' | 'unpaid' = totalPaid >= payInv.total ? 'paid' : totalPaid > 0 ? 'partial' : 'unpaid';
+            updateInvoiceInDB(payInv.id, { payments: updatedPayments, paid: totalPaid, status: payStatus }).catch(console.error);
+            if (activeTabRef.current !== 'finance') onNavigate('finance');
+          }
+        } else {
+          console.warn('[Global ARI] ADD_PAYMENT: No invoice matched for', cmd.payload);
+        }
       } else if (cmd.action === 'EDIT_INVOICE') {
         if (cmd.payload.id) {
            updateInvoiceInDB(cmd.payload.id, cmd.payload).catch(console.error);
            if (activeTabRef.current !== 'finance') onNavigate('finance');
         }
       } else if (cmd.action === 'DELETE_INVOICE') {
-        const invMatch = normalizeMatch(currentInvoices, cmd.payload.id);
+        const invMatch = (() => {
+          if (cmd.payload.id) {
+            const c = cleanId(cmd.payload.id);
+            const d = currentInvoices.find((i: any) => cleanId(i.id) === c);
+            if (d) return d;
+          }
+          if (cmd.payload.student) {
+            const s = (cmd.payload.student as string).toLowerCase().trim();
+            return currentInvoices.find((i: any) => ((i.student as string) || '').toLowerCase().includes(s));
+          }
+          return null;
+        })();
         if (invMatch) {
           deleteInvoice(invMatch.id).catch(console.error);
           if (activeTabRef.current !== 'finance') onNavigate('finance');
@@ -358,12 +413,21 @@ const GlobalAssistant: React.FC<Props> = ({ isOpen, onClose, lang, role, activeT
   };
 
   const startSession = async () => {
+    if (isConnecting || sessionPromiseRef.current) {
+      console.warn('[Global ARI] Session already connecting or active, skipping redundant start');
+      return;
+    }
     console.log('[Global ARI] Starting session...');
     setIsConnecting(true);
 
     try {
+      const apiKey = getGeminiApiKey();
+      if (!apiKey) {
+        console.error('[Global ARI] Gemini API Key is missing. Check GEMINI_API_KEY in .env.local');
+        setIsConnecting(false);
+        return;
+      }
       const systemInstruction = getSystemInstructions();
-      const apiKey = WORKING_API_KEY;
 
       const ai = new GoogleGenAI({ 
         apiKey
@@ -376,7 +440,7 @@ const GlobalAssistant: React.FC<Props> = ({ isOpen, onClose, lang, role, activeT
       streamRef.current = stream;
 
       const sessionPromise = ai.live.connect({
-        model: 'models/gemini-2.5-flash-native-audio-latest',
+        model: 'models/gemini-2.0-flash-exp',
         config: {
           responseModalities: [Modality.AUDIO],
           systemInstruction: { parts: [{ text: "You are ARI, a management assistant." }] },
@@ -543,10 +607,22 @@ const GlobalAssistant: React.FC<Props> = ({ isOpen, onClose, lang, role, activeT
           },
           onclose: (e) => {
             console.log('[Global ARI] Closed:', e.code, e.reason);
+            if (e.code === 1008 || e.code === 1007 || (e.reason && e.reason.includes('API key'))) {
+              setTranscript(prev => [...prev, {
+                role: 'ARI',
+                text: 'Сесію перервано: Google відхилив зʼєднання (перевірте валідність GEMINI_API_KEY у .env.local).',
+                type: 'text'
+              }]);
+            }
             stopSession();
           },
           onerror: (e) => {
             console.error('[Global ARI] Error:', e);
+            setTranscript(prev => [...prev, {
+              role: 'ARI',
+              text: 'Помилка підключення до Gemini Live API. Перевірте зʼєднання та ключ API.',
+              type: 'text'
+            }]);
             stopSession();
           }
         }
@@ -562,9 +638,13 @@ const GlobalAssistant: React.FC<Props> = ({ isOpen, onClose, lang, role, activeT
   const processLogicCommand = async (messageText: string) => {
     try {
       console.log('[Global ARI] Logic Engine Input:', messageText);
-      const flashAI = new GoogleGenerativeAI(WORKING_API_KEY);
+      const apiKey = getGeminiApiKey();
+      if (!apiKey) {
+        throw new Error('Gemini API key is not configured');
+      }
+      const flashAI = new GoogleGenerativeAI(apiKey);
       const model = flashAI.getGenerativeModel({
-        model: 'gemini-2.5-flash',
+        model: 'gemini-1.5-flash',
         systemInstruction: getSystemInstructions()
       });
       const chat = model.startChat();
@@ -581,11 +661,17 @@ const GlobalAssistant: React.FC<Props> = ({ isOpen, onClose, lang, role, activeT
       if (response) {
          setTranscript(prev => [...prev, { role: 'ARI', text: response, type: 'text' }]);
       }
-    } catch (e) {
+    } catch (e: any) {
       console.error('[Global ARI] Logic Engine Error', e);
+      let errMsg = 'Сталася помилка звʼязку з ШІ-рушієм.';
+      if (e?.message?.includes('API key not valid') || e?.status === 400 || String(e).includes('API key')) {
+        errMsg = '🔑 Помилка: Ключ GEMINI_API_KEY у файлі .env.local недійсний або заблокований Google (API_KEY_INVALID). Будь ласка, вставте свій робочий ключ з https://aistudio.google.com/app/apikey у файл .env.local';
+      } else if (e?.message) {
+        errMsg = `Помилка звʼязку: ${e.message}`;
+      }
       setTranscript(prev => [...prev, { 
         role: 'ARI', 
-        text: 'Sorry, my logic engine had a connection error (404). Trying to recover...', 
+        text: errMsg, 
         type: 'text' 
       }]);
     }
@@ -622,9 +708,11 @@ const GlobalAssistant: React.FC<Props> = ({ isOpen, onClose, lang, role, activeT
         }]);
 
         try {
-          const flashAI = new GoogleGenerativeAI(WORKING_API_KEY);
+          const apiKey = getGeminiApiKey();
+          if (!apiKey) throw new Error('API key missing');
+          const flashAI = new GoogleGenerativeAI(apiKey);
           const model = flashAI.getGenerativeModel({
-            model: 'gemini-2.5-flash',
+            model: 'gemini-1.5-flash',
             systemInstruction: getSystemInstructions()
           });
           const chat = model.startChat();
