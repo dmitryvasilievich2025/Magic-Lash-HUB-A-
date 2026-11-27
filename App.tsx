@@ -288,19 +288,19 @@ const App: React.FC = () => {
           </button>
         </div>
 
-        <nav className="p-4 space-y-2 flex-1 overflow-y-auto custom-scrollbar" role="menubar">
+        <nav className="p-3 space-y-1 flex-1 min-h-0 overflow-y-auto custom-scrollbar" role="menubar">
           {sidebarItems.map((item) => (
             <button 
               key={item.id} 
               onClick={() => setActiveTab(item.id as TabType)} 
-              className={`w-full flex items-center gap-4 p-4 rounded-2xl transition-all relative group focus:outline-none focus:ring-2 focus:ring-purple-500/50 ${activeTab === item.id ? 'bg-gradient-to-r from-purple-600 to-indigo-600 text-white shadow-lg' : 'hover:bg-[#1F232B] text-gray-400'}`}
+              className={`w-full flex items-center gap-3.5 px-3.5 py-3 rounded-xl transition-all relative group focus:outline-none focus:ring-2 focus:ring-purple-500/50 ${activeTab === item.id ? 'bg-gradient-to-r from-purple-600 to-indigo-600 text-white shadow-lg' : 'hover:bg-[#1F232B] text-gray-400'}`}
               role="menuitem"
               aria-label={item.label}
               aria-current={activeTab === item.id ? 'page' : undefined}
             >
-              <item.icon size={22} className="shrink-0" />
+              <item.icon size={20} className="shrink-0" />
               {isSidebarOpen ? (
-                <span className="text-[11px] font-black uppercase tracking-[0.15em] truncate animate-in fade-in slide-in-from-left-1">{item.label}</span>
+                <span className="text-[11px] font-black uppercase tracking-[0.14em] truncate animate-in fade-in slide-in-from-left-1">{item.label}</span>
               ) : (
                 <div className="absolute left-full ml-4 px-3 py-2 bg-[#1F232B] text-white text-[10px] font-black uppercase tracking-widest rounded-xl opacity-0 translate-x-2 pointer-events-none group-hover:opacity-100 group-hover:translate-x-0 transition-all z-50 shadow-2xl whitespace-nowrap backdrop-blur-md border border-white/5">
                    {item.label}
@@ -433,7 +433,7 @@ const App: React.FC = () => {
           {activeTab === 'my-courses' && role === 'student' && <StudentDashboard lang={language} activeCourse={activeCourse} courses={courses} invoices={invoices} onSetActiveCourse={setActiveCourseId} />}
           {activeTab === 'courses-admin' && (role === 'admin' || role === 'specialist') && (
             isLoadingCourses ? <div className="flex-1 flex flex-col items-center justify-center"><Loader2 className="animate-spin text-purple-500" size={40} /><p className="mt-4 text-[10px] font-black uppercase text-gray-500 tracking-widest">Синхронізація контенту...</p></div> :
-            activeCourse ? <CourseEditor key={activeCourse.id} lang={language} course={activeCourse} courses={courses} onSetActiveCourse={setActiveCourseId} onUpdate={(updated) => setCourses(prev => prev.map(c => c.id === updated.id ? updated : c))} onSave={saveCourseToDB} /> : 
+            activeCourse ? <CourseEditor key={activeCourse.id} lang={language} course={activeCourse} courses={courses} onSetActiveCourse={setActiveCourseId} onCreateCourse={handleCreateInitialCourse} onUpdate={(updated) => setCourses(prev => prev.map(c => c.id === updated.id ? updated : c))} onSave={saveCourseToDB} /> : 
             <div className="flex-1 flex flex-col items-center justify-center space-y-6 animate-in fade-in">
                <div className="w-20 h-20 bg-purple-500/10 rounded-3xl flex items-center justify-center text-purple-500"><BookOpen size={40} /></div>
                <div className="text-center"><p className="text-xl font-black text-white uppercase">Програм не знайдено</p><p className="text-gray-500 text-xs mt-1 uppercase font-bold tracking-widest">Ви можете створити першу програму прямо зараз</p></div>

@@ -65,6 +65,7 @@ export interface CourseSettings {
   autoPlayNext?: boolean; // Автовоспроизведение
   visibility?: 'public' | 'private' | 'unlisted'; // Видимость
   participationLimit?: number; // Лимит участия
+  customFields?: Array<{ id: string; key: string; value: string }>;
 }
 
 export interface CourseMember {
