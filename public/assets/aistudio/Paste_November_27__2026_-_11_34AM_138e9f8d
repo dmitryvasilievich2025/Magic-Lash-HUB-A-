@@ -1,0 +1,714 @@
+From 7e61458fab52d773348391e7d437aca004f8138d Mon Sep 17 00:00:00 2001
+From: ARI Security <noreply@example.com>
+Date: Fri, 27 Nov 2026 06:32:09 +0000
+Subject: [PATCH] security: server-enforced roles, no anonymous admin, strict
+ Firestore/Storage rules, access manager, unpaid orders
+
+---
+ docs/SECURITY_SETUP.md            |  28 +++++++
+ firebase.json                     |   4 +
+ firestore.rules                   | 130 +++++++++++++++++++++++-------
+ src/App.tsx                       |   4 +-
+ src/components/AccessManager.tsx  |  66 +++++++++++++++
+ src/components/Showcase.tsx       |  25 +++---
+ src/components/auth/AuthModal.tsx |   2 +-
+ src/services/firebase.ts          |  86 +++++++++++---------
+ storage.rules                     |  53 ++++++++++++
+ tests/firestore.rules.test.mjs    | 111 +++++++++++++++++++++++++
+ 10 files changed, 430 insertions(+), 79 deletions(-)
+ create mode 100644 docs/SECURITY_SETUP.md
+ create mode 100644 firebase.json
+ create mode 100644 src/components/AccessManager.tsx
+ create mode 100644 storage.rules
+ create mode 100644 tests/firestore.rules.test.mjs
+
+diff --git a/docs/SECURITY_SETUP.md b/docs/SECURITY_SETUP.md
+new file mode 100644
+index 0000000..529a6e6
+--- /dev/null
++++ b/docs/SECURITY_SETUP.md
+@@ -0,0 +1,28 @@
++# Безпека: ролі та правила доступу
++
++## Як це працює
++- **Новий акаунт завжди `student`.** Клієнт ролі не призначає.
++- **Стартові адміни** (список `ADMIN_EMAILS` у `src/services/firebase.ts` і у `firestore.rules` / `storage.rules`): лише з *підтвердженою* поштою й точним збігом. Вхід через Google підходить одразу; для пошти й пароля потрібне підтвердження листом.
++- **Решта ролей** (`specialist`, `admin`) видає адмін на екрані «Команда → Доступ до системи». Змінювати `role` у `users/{uid}` може тільки адмін — це перевіряють правила на сервері.
++- **Гість (анонімний вхід)** не має прав на запис і не бачить персональних даних.
++- Студент бачить лише свої рахунки й може **подати заявку** (`unpaid`, `paid: 0`). Оплату фіксує адмін (вручну або скілом ARI «Борги та нагадування»).
++
++## Розгортання (один раз)
++1. `npm i -g firebase-tools && firebase login && firebase use <ID проєкту>`
++2. `firebase deploy --only firestore:rules,storage`
++3. Консоль Firebase → Authentication → Settings → переконайтеся, що увімкнено *One account per email address*.
++
++## Обов'язкове прибирання після деплою
++Раніше адміном ставав будь-хто з `displayName` «Dmitry Vasilievich» та кожен анонімний вхід. У базі могли лишитися такі профілі.
++1. Firestore → `users` → фільтр `role == admin`. Залиште тільки тих, кому довіряєте; решті змініть на `student` (або через екран «Доступ до системи»).
++2. Authentication → Users → видаліть анонімних користувачів (колонка Identifier порожня / Provider «Anonymous»).
++3. Відкличте старий ключ Gemini з історії Git (див. окремий пункт плану) і не публікуйте нові ключі.
++
++## Перевірка
++- Правила: `tests/firestore.rules.test.mjs` (потрібні Java та емулятор Firebase, команда на початку файлу). Тести написані, але в середовищі розробки не запускалися — запустіть перед деплоєм або перевірте у Rules Playground.
++- Вручну: зайти гостем → Вітрина працює, але розділів адміна немає; зайти студентом → `users/{uid}`.role змінити з консолі браузера не вдається.
++
++## Відомі обмеження
++- Ключ Gemini досі у клієнтському коді — його захищає лише обмеження ключа в Google Cloud. Цільове рішення: проксі на Cloud Functions.
++- Видалення даних поки фізичне (є підтвердження й журнал, але без «кошика»).
++- Ролі зберігаються у `users`, а не в custom claims: кожне звернення до правил додатково читає документ користувача. Для великого навантаження варто перейти на claims через Cloud Function.
+diff --git a/firebase.json b/firebase.json
+new file mode 100644
+index 0000000..87778ff
+--- /dev/null
++++ b/firebase.json
+@@ -0,0 +1,4 @@
++{
++  "firestore": { "rules": "firestore.rules" },
++  "storage": { "rules": "storage.rules" }
++}
+diff --git a/firestore.rules b/firestore.rules
+index c34df8d..17be21a 100644
+--- a/firestore.rules
++++ b/firestore.rules
+@@ -1,53 +1,123 @@
+-
+ rules_version = '2';
+ service cloud.firestore {
+   match /databases/{database}/documents {
+-    
+-    // Перевірка авторизації
+-    function isAuthenticated() {
+-      return request.auth != null;
+-    }
+ 
+-    // Роль читається з документа користувача (тимчасово; цільовий варіант — custom claims)
+-    function isAdmin() {
+-      return isAuthenticated() &&
+-        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin';
++    // ───────────── Ідентифікація ─────────────
++    function signedIn() { return request.auth != null; }
++
++    // Анонімні користувачі = гості: ніяких прав на запис і на персональні дані.
++    function realUser() {
++      return signedIn() && request.auth.token.firebase.sign_in_provider != 'anonymous';
+     }
+ 
+-    // Скіли ARI: читають усі авторизовані, змінює лише адмін
+-    match /skills/{skillId} {
+-      allow read: if isAuthenticated();
+-      allow write: if isAdmin();
++    // Стартові адміни: підтверджена пошта + точний збіг (дубль списку з firebase.ts).
++    function bootstrapAdmin() {
++      return realUser()
++        && request.auth.token.email_verified == true
++        && request.auth.token.email in [
++          'dmitry.vasilievich@gmail.com',
++          'mgmstudio.is@gmail.com',
++          'mglstudio.is@gmail.com',
++          'mgstudio.is@gmail.com'
++        ];
+     }
+ 
+-    // Журнал дій ARI: дописувати може автор, читає адмін, змінювати/видаляти не можна
+-    match /auditLog/{entryId} {
+-      allow create: if isAuthenticated() && request.resource.data.actorUid == request.auth.uid;
+-      allow read: if isAdmin();
+-      allow update, delete: if false;
++    function userDocPath() {
++      return /databases/$(database)/documents/users/$(request.auth.uid);
+     }
++    function hasRole(r) {
++      return realUser() && exists(userDocPath()) && get(userDocPath()).data.role == r;
++    }
++    function isAdmin() { return bootstrapAdmin() || hasRole('admin'); }
++    function isStaff() { return isAdmin() || hasRole('specialist'); }
+ 
+-    // Правила для користувачів
++    // ───────────── Користувачі ─────────────
++    // Роль змінює лише адмін. Користувач не може підняти собі права.
+     match /users/{userId} {
+-      allow read: if isAuthenticated();
+-      allow write: if isAuthenticated() && request.auth.uid == userId;
++      allow read: if realUser() && (request.auth.uid == userId || isAdmin());
++
++      allow create: if realUser()
++        && request.auth.uid == userId
++        && request.resource.data.uid == userId
++        && request.resource.data.email.lower() == request.auth.token.email.lower()
++        && (request.resource.data.role == 'student' || bootstrapAdmin());
++
++      allow update: if isAdmin()
++        || (realUser() && request.auth.uid == userId
++            && !request.resource.data.diff(resource.data).affectedKeys()
++                 .hasAny(['role', 'uid', 'email', 'createdAt']));
++
++      allow delete: if isAdmin();
+     }
+ 
+-    // Правила для курсів - дозволяємо читання всім, запис усім авторизованим (Адмінам/Спеціалістам)
++    // ───────────── Курси ─────────────
++    // Вітрина публічна; редагують співробітники, видаляє адмін.
+     match /courses/{courseId} {
+       allow read: if true;
+-      allow write: if isAuthenticated();
++      allow create, update: if isStaff();
++      allow delete: if isAdmin();
++    }
++
++    // ───────────── Студенти ─────────────
++    match /students/{studentId} {
++      allow read: if isStaff() || (realUser() && request.auth.uid == studentId);
++
++      // Свою картку студент може створити лише «порожньою»: без курсів і платежів.
++      allow create: if isStaff()
++        || (realUser() && request.auth.uid == studentId
++            && request.resource.data.get('enrolledCourses', []) == []
++            && request.resource.data.get('totalPaid', 0) == 0
++            && request.resource.data.get('totalDue', 0) == 0);
++
++      // У власному профілі студент змінює лише контактні поля.
++      allow update: if isStaff()
++        || (realUser() && request.auth.uid == studentId
++            && request.resource.data.diff(resource.data).affectedKeys()
++                 .hasOnly(['id', 'name', 'email', 'phone', 'messenger', 'avatar', 'bio', 'source', 'updatedAt']));
++
++      allow delete: if isAdmin();
++    }
++
++    // ───────────── Команда ─────────────
++    match /staff/{staffId} {
++      allow read: if isStaff();
++      allow write: if isAdmin();
+     }
+ 
+-    // Правила для інвойсів
++    // ───────────── Рахунки ─────────────
++    // Студент бачить свої рахунки й може лише ПОДАТИ заявку (paid = 0, unpaid).
++    // Оплату фіксує адмін.
+     match /invoices/{invoiceId} {
+-      allow read: if isAuthenticated();
+-      allow write: if isAuthenticated();
++      allow read: if isStaff()
++        || (realUser() && resource.data.studentId == request.auth.uid);
++
++      allow create: if isAdmin()
++        || (realUser()
++            && request.resource.data.studentId == request.auth.uid
++            && request.resource.data.status == 'unpaid'
++            && request.resource.data.get('paid', 0) == 0
++            && request.resource.data.get('payments', []) == []);
++
++      allow update, delete: if isAdmin();
++    }
++
++    // ───────────── База знань ─────────────
++    match /knowledgeBase/{entryId} {
++      allow read, write: if isStaff();
+     }
+ 
+-    // Загальні правила для всього іншого
+-    match /{document=**} {
+-      allow read, write: if isAuthenticated();
++    // ───────────── Скіли та журнал ARI ─────────────
++    match /skills/{skillId} {
++      allow read: if isStaff();
++      allow write: if isAdmin();
++    }
++
++    match /auditLog/{entryId} {
++      allow create: if realUser() && request.resource.data.actorUid == request.auth.uid;
++      allow read: if isAdmin();
++      allow update, delete: if false;
+     }
++
++    // Все інше заборонено.
+   }
+ }
+diff --git a/src/App.tsx b/src/App.tsx
+index 85f9fb8..938f300 100644
+--- a/src/App.tsx
++++ b/src/App.tsx
+@@ -14,6 +14,7 @@ import SpecialistDashboard from './components/SpecialistDashboard';
+ import StaffManagement from './components/StaffManagement';
+ import KnowledgeBase from './components/knowledge/KnowledgeBase';
+ import SkillsManager from './components/SkillsManager';
++import AccessManager from './components/AccessManager';
+ import GlobalAssistant from './components/GlobalAssistant';
+ import Header from './components/layout/Header';
+ import Sidebar from './components/layout/Sidebar';
+@@ -83,7 +84,7 @@ const App: React.FC = () => {
+ 
+           if (activeTab === 'showcase' || activeTab === 'guest-chat') {
+             if (userRole === 'admin' || userRole === 'specialist') setActiveTab('specialist-dashboard');
+-            else setActiveTab('my-courses');
++            else if (userRole !== 'guest') setActiveTab('my-courses');
+           }
+           setShowPreLoginModal(false);
+         } catch (e) {
+@@ -362,6 +363,7 @@ const App: React.FC = () => {
+           {activeTab === 'finance' && role !== 'guest' && <FinanceHub lang={language} invoices={invoices} setInvoices={() => { }} userRole={role} studentName={user?.displayName} courses={courses} />}
+           {activeTab === 'ai-lab' && role === 'admin' && <AILab lang={language} />}
+           {activeTab === 'skills' && role === 'admin' && <SkillsManager lang={language} />}
++          {activeTab === 'staff' && role === 'admin' && <AccessManager />}
+           {activeTab === 'staff' && (role === 'admin' || role === 'specialist') && (
+             <StaffManagement
+               lang={language}
+diff --git a/src/components/AccessManager.tsx b/src/components/AccessManager.tsx
+new file mode 100644
+index 0000000..2e649fa
+--- /dev/null
++++ b/src/components/AccessManager.tsx
+@@ -0,0 +1,66 @@
++import React, { useEffect, useState } from 'react';
++import { KeyRound, ShieldCheck } from 'lucide-react';
++import { AppUserRecord, UserRoleValue, auth, isBootstrapAdmin, setUserRole, subscribeToUsers } from '../services/firebase';
++
++const ROLES: { value: UserRoleValue; label: string }[] = [
++  { value: 'student', label: 'Студент' },
++  { value: 'specialist', label: 'Співробітник' },
++  { value: 'admin', label: 'Адмін' },
++];
++
++// Єдине місце, де видаються ролі. Змінювати їх можуть лише адміни (правила Firestore).
++const AccessManager: React.FC = () => {
++  const [users, setUsers] = useState<AppUserRecord[]>([]);
++  const [error, setError] = useState('');
++  const [busy, setBusy] = useState<string | null>(null);
++  const me = auth.currentUser?.uid;
++
++  useEffect(() => subscribeToUsers(setUsers), []);
++
++  const change = async (u: AppUserRecord, role: UserRoleValue) => {
++    if (u.uid === me && role !== 'admin' && !window.confirm('Ви знімаєте права адміна з себе. Продовжити?')) return;
++    if (role === 'admin' && !window.confirm(`Надати ${u.email} повний доступ адміна (фінанси, видалення, ролі)?`)) return;
++    setBusy(u.uid); setError('');
++    try { await setUserRole(u.uid, role); }
++    catch (e: any) { setError(`Не вдалося змінити роль: ${e?.message || e}`); }
++    finally { setBusy(null); }
++  };
++
++  return (
++    <div className="max-w-6xl mx-auto px-6 md:px-10 pt-6 md:pt-10">
++      <div className="rounded-3xl border border-white/10 bg-[#12141C]/80 p-6">
++        <h2 className="flex items-center gap-2 text-[10px] font-black uppercase tracking-[0.2em] text-gray-300 mb-1"><KeyRound size={12} /> Доступ до системи</h2>
++        <p className="text-[11px] text-gray-500 mb-4">Роль визначає, що бачить людина й що може робити ARI. Новий користувач завжди починає зі «Студент».</p>
++        {error && <div className="mb-3 p-3 rounded-xl bg-red-500/10 border border-red-500/20 text-red-300 text-xs">{error}</div>}
++        {users.length === 0 ? (
++          <p className="text-xs text-gray-500">Користувачів поки немає.</p>
++        ) : (
++          <div className="divide-y divide-white/5 max-h-72 overflow-y-auto custom-scrollbar">
++            {users.map(u => (
++              <div key={u.uid} className="py-2.5 flex items-center justify-between gap-3">
++                <div className="min-w-0">
++                  <p className="text-xs font-bold text-white truncate">{u.displayName || '—'}</p>
++                  <p className="text-[10px] text-gray-500 truncate">{u.email}</p>
++                </div>
++                <select
++                  aria-label={`Роль для ${u.email}`}
++                  value={u.role}
++                  disabled={busy === u.uid}
++                  onChange={e => change(u, e.target.value as UserRoleValue)}
++                  className="bg-black/40 border border-white/10 rounded-lg px-2 py-1.5 text-[10px] font-black uppercase tracking-wider text-white focus:outline-none focus:border-purple-500 disabled:opacity-50"
++                >
++                  {ROLES.map(r => <option key={r.value} value={r.value}>{r.label}</option>)}
++                </select>
++              </div>
++            ))}
++          </div>
++        )}
++        {auth.currentUser && isBootstrapAdmin(auth.currentUser) && (
++          <p className="mt-3 flex items-center gap-1.5 text-[10px] text-gray-500"><ShieldCheck size={12} /> Ваш акаунт — стартовий адмін (підтверджена пошта): права не залежать від цієї таблиці.</p>
++        )}
++      </div>
++    </div>
++  );
++};
++
++export default AccessManager;
+diff --git a/src/components/Showcase.tsx b/src/components/Showcase.tsx
+index 8ba7a42..1559045 100644
+--- a/src/components/Showcase.tsx
++++ b/src/components/Showcase.tsx
+@@ -134,14 +134,17 @@ const Showcase: React.FC<Props> = ({ courses, onPurchase, onNavigate, lang, user
+     }
+   }, [checkoutStep]);
+ 
++  const [purchaseError, setPurchaseError] = useState('');
++
+   const handleInitiatePayment = (e: React.FormEvent) => {
+     e.preventDefault();
++    setPurchaseError('');
+     setCheckoutStep('processing');
+     setProgress(0);
+     
+     if (selectedProduct) {
+       const newInvoice: Invoice = {
+-        id: `INV-${Math.floor(Math.random() * 9000) + 1000}`,
++        id: `INV-${(globalThis.crypto?.randomUUID?.() ?? `${Date.now()}${Math.random()}`).replace(/-/g, '').slice(0, 10).toUpperCase()}`,
+         student: `${firstName} ${lastName}`.trim() || (lang === 'uk' ? 'Новий Спеціаліст' : 'New Specialist'),
+         studentId: user?.uid,
+         studentEmail: userEmail,
+@@ -149,17 +152,18 @@ const Showcase: React.FC<Props> = ({ courses, onPurchase, onNavigate, lang, user
+         studentInstagram: userInstagram,
+         course: selectedProduct.title || 'Напрямок',
+         total: selectedProduct.price || 0,
+-        paid: selectedProduct.price || 0,
+-        status: 'paid',
++        // Оплату фіксує адмін після реального платежу — клієнт не може сам поставити «paid».
++        studentSource: leadSource,
++        paid: 0,
++        status: 'unpaid',
+         dueDate: new Date().toISOString().split('T')[0],
+-        payments: [{
+-          id: `p-${Date.now()}`,
+-          amount: selectedProduct.price || 0,
+-          date: new Date().toISOString().split('T')[0],
+-          note: `Registration: ${userPhone} | Source: ${leadSource}`
+-        }]
++        payments: []
+       };
+-      onPurchase(newInvoice);
++      Promise.resolve(onPurchase(newInvoice)).catch((err: any) => {
++        console.error('Purchase save failed:', err);
++        setPurchaseError(lang === 'uk' ? 'Не вдалося зберегти заявку. Увійдіть в акаунт і спробуйте ще раз.' : 'Could not save your order. Please sign in and try again.');
++        setCheckoutStep('form');
++      });
+     }
+   };
+ 
+@@ -447,6 +451,7 @@ const Showcase: React.FC<Props> = ({ courses, onPurchase, onNavigate, lang, user
+                       </div>
+                     </div>
+                     <div className="pt-6">
++                      {purchaseError && <p role="alert" className="text-red-400 text-xs font-bold text-center">{purchaseError}</p>}
+                       <button type="submit" className={`w-full py-6 ${selectedProduct.isExtensionCourse ? 'bg-purple-600 shadow-purple-500/40 hover:bg-purple-700' : 'bg-yellow-600 shadow-yellow-500/40 hover:bg-yellow-700'} text-white rounded-[2.5rem] font-black uppercase text-xs tracking-[0.3em] shadow-2xl transition-all flex items-center justify-center gap-4`}>{t.payButton} <ArrowRight size={18} /></button>
+                     </div>
+                   </form>
+diff --git a/src/components/auth/AuthModal.tsx b/src/components/auth/AuthModal.tsx
+index 5af9e04..0a4ad07 100644
+--- a/src/components/auth/AuthModal.tsx
++++ b/src/components/auth/AuthModal.tsx
+@@ -107,7 +107,7 @@ const AuthModal: React.FC<AuthModalProps> = ({
+ 
+                 <div className="grid grid-cols-2 gap-4">
+                     <button onClick={handleGoogleAuth} title="Увійти через Google" className="py-4 bg-[#0A0C10] border border-[#1F232B] rounded-2xl text-[10px] font-black uppercase text-white flex items-center justify-center gap-2 hover:bg-white/5 transition-all focus:outline-none focus:ring-2 focus:ring-white/10"><Globe size={14} /> Google</button>
+-                    <button onClick={handleAnonAdmin} title="Увійти як анонімний адмін" className="py-4 bg-[#1F232B] border border-orange-500/20 rounded-2xl text-[9px] font-black uppercase text-orange-400 flex items-center justify-center gap-2 hover:bg-orange-500/10 transition-all focus:outline-none focus:ring-2 focus:ring-orange-500/30"><Zap size={14} /> Анонімний Admin</button>
++                    <button onClick={handleAnonAdmin} title="Увійти як гість (без прав)" className="py-4 bg-[#1F232B] border border-orange-500/20 rounded-2xl text-[9px] font-black uppercase text-orange-400 flex items-center justify-center gap-2 hover:bg-orange-500/10 transition-all focus:outline-none focus:ring-2 focus:ring-orange-500/30"><Zap size={14} /> Увійти як гість</button>
+                 </div>
+ 
+                 {loginError && <p className="mt-4 text-xs text-red-400 font-bold uppercase text-center animate-bounce">{loginError.message}</p>}
+diff --git a/src/services/firebase.ts b/src/services/firebase.ts
+index 89c465b..920fd77 100644
+--- a/src/services/firebase.ts
++++ b/src/services/firebase.ts
+@@ -6,6 +6,7 @@ import {
+   signInWithPopup,
+   signOut,
+   createUserWithEmailAndPassword,
++  sendEmailVerification,
+   signInWithEmailAndPassword,
+   signInAnonymously,
+   updateProfile,
+@@ -55,19 +56,23 @@ export const setAuthPersistence = async (remember: boolean) => {
+   }
+ };
+ 
++// Стартові адміни: лише ПІДТВЕРДЖЕНА пошта і точний збіг (не includes, не displayName).
++// Те саме правило продубльоване у firestore.rules — вирішує сервер, а не цей масив.
++export const isBootstrapAdmin = (user: User | null): boolean =>
++  !!user && !user.isAnonymous && user.emailVerified === true &&
++  !!user.email && ADMIN_EMAILS.includes(user.email.toLowerCase());
++
++export type UserRoleValue = 'guest' | 'student' | 'specialist' | 'admin';
++
+ export const syncUserProfile = async (user: User | null) => {
+   if (!user) return null;
+ 
+-  const userEmail = user.email?.toLowerCase() || '';
+-  const userName = user.displayName?.toLowerCase() || '';
+-  
+-  const isSuperAdmin = (userEmail && ADMIN_EMAILS.some(e => userEmail.includes(e.toLowerCase()))) || 
+-                       userName === "дмитро васильович" || 
+-                       userName === "dmitry vasilievich" ||
+-                       userEmail === "dmitry.vasilievich@gmail.com";
+-  const isAnonymousAdmin = user.isAnonymous;
+-  const determinedRole = (isSuperAdmin || isAnonymousAdmin) ? 'admin' : 'student';
++  // Анонімний вхід — це гість: без профілю в базі й без прав.
++  if (user.isAnonymous) {
++    return { uid: user.uid, email: 'anonymous', displayName: 'Гість', role: 'guest' as UserRoleValue };
++  }
+ 
++  const bootstrap = isBootstrapAdmin(user);
+   const userRef = doc(db, "users", user.uid);
+   let userSnap;
+ 
+@@ -75,20 +80,17 @@ export const syncUserProfile = async (user: User | null) => {
+     userSnap = await getDoc(userRef);
+   } catch (e) {
+     console.error("Помилка доступу до профілю:", e);
+-    return {
+-      uid: user.uid,
+-      email: user.email,
+-      role: determinedRole
+-    };
++    return { uid: user.uid, email: user.email, role: (bootstrap ? 'admin' : 'student') as UserRoleValue };
+   }
+ 
+   if (!userSnap.exists()) {
++    // Нові акаунти завжди student; стартовий адмін отримує admin лише завдяки підтвердженій пошті.
+     const userData = {
+       uid: user.uid,
+-      email: user.email || 'anonymous',
+-      displayName: user.isAnonymous ? "Тимчасовий Адмін" : user.displayName,
++      email: user.email || '',
++      displayName: user.displayName,
+       photoURL: user.photoURL,
+-      role: determinedRole,
++      role: (bootstrap ? 'admin' : 'student') as UserRoleValue,
+       createdAt: serverTimestamp(),
+       lastLogin: serverTimestamp()
+     };
+@@ -98,35 +100,45 @@ export const syncUserProfile = async (user: User | null) => {
+       console.error("Error creating user profile", e);
+     }
+     return userData;
+-  } else {
+-    const existingData = userSnap.data();
+-    const updates: any = {
+-      lastLogin: serverTimestamp()
+-    };
++  }
+ 
+-    if (user.displayName) updates.displayName = user.displayName;
+-    if (user.photoURL) updates.photoURL = user.photoURL;
++  const existingData = userSnap.data();
++  const updates: any = { lastLogin: serverTimestamp() };
++  if (user.displayName) updates.displayName = user.displayName;
++  if (user.photoURL) updates.photoURL = user.photoURL;
++  if (bootstrap && existingData.role !== 'admin') updates.role = 'admin';
+ 
+-    // Force admin role if they match supreme conditions
+-    if (isSuperAdmin && existingData.role !== 'admin') {
+-      updates.role = 'admin';
+-    }
+-
+-    try {
+-      if (Object.keys(updates).length > 0) {
+-        await updateDoc(userRef, updates);
+-      }
+-    } catch (e) {
+-      console.warn("Could not update user", e);
+-    }
+-    return { ...existingData, ...updates };
++  try {
++    await updateDoc(userRef, updates);
++  } catch (e) {
++    console.warn("Could not update user", e);
+   }
++  // Роль, яку бачить інтерфейс, береться з бази (її змінює тільки адмін), а не з клієнта.
++  const effectiveRole = (bootstrap ? 'admin' : existingData.role) as UserRoleValue;
++  return { ...existingData, ...updates, role: effectiveRole };
++};
++
++// ─── Керування доступом (лише адмін; правила Firestore це перевіряють) ──────
++export interface AppUserRecord { uid: string; email: string; displayName?: string; role: UserRoleValue; }
++
++export const subscribeToUsers = (callback: (users: AppUserRecord[]) => void) =>
++  onSnapshot(collection(db, "users"), (snap) => {
++    callback(snap.docs.map(d => ({ ...(d.data() as AppUserRecord), uid: d.id }))
++      .sort((a, b) => (a.email || '').localeCompare(b.email || '')));
++  }, (error) => {
++    console.error("Users Subscription Error:", error);
++    callback([]);
++  });
++
++export const setUserRole = async (uid: string, role: UserRoleValue) => {
++  await updateDoc(doc(db, "users", uid), { role });
+ };
+ 
+ export const registerWithEmail = async (email: string, password: string, name: string, remember: boolean = true) => {
+   await setAuthPersistence(remember);
+   const result = await createUserWithEmailAndPassword(auth, email, password);
+   await updateProfile(result.user, { displayName: name });
++  try { await sendEmailVerification(result.user); } catch (e) { console.warn('Не вдалося надіслати лист підтвердження', e); }
+   const profile = await syncUserProfile(result.user);
+   return { user: result.user, profile };
+ };
+diff --git a/storage.rules b/storage.rules
+new file mode 100644
+index 0000000..cd39bfc
+--- /dev/null
++++ b/storage.rules
+@@ -0,0 +1,53 @@
++rules_version = '2';
++service firebase.storage {
++  match /b/{bucket}/o {
++
++    function realUser() {
++      return request.auth != null && request.auth.token.firebase.sign_in_provider != 'anonymous';
++    }
++    function bootstrapAdmin() {
++      return realUser() && request.auth.token.email_verified == true
++        && request.auth.token.email in [
++          'dmitry.vasilievich@gmail.com',
++          'mgmstudio.is@gmail.com',
++          'mglstudio.is@gmail.com',
++          'mgstudio.is@gmail.com'
++        ];
++    }
++    function role() {
++      return firestore.get(/databases/(default)/documents/users/$(request.auth.uid)).data.role;
++    }
++    function hasUserDoc() {
++      return firestore.exists(/databases/(default)/documents/users/$(request.auth.uid));
++    }
++    function isAdmin() { return bootstrapAdmin() || (realUser() && hasUserDoc() && role() == 'admin'); }
++    function isStaff() { return isAdmin() || (realUser() && hasUserDoc() && role() == 'specialist'); }
++
++    // Матеріали курсів і бази знань: читають авторизовані, вантажать співробітники.
++    match /courses/{allPaths=**} {
++      allow read: if request.auth != null;
++      allow write: if isStaff() && request.resource.size < 300 * 1024 * 1024;
++    }
++    match /knowledge/{allPaths=**} {
++      allow read: if isStaff();
++      allow write: if isStaff() && request.resource.size < 50 * 1024 * 1024;
++    }
++    match /staff/{allPaths=**} {
++      allow read: if request.auth != null;
++      allow write: if isAdmin() && request.resource.size < 5 * 1024 * 1024;
++    }
++
++    // Аватар студента: власник (лише зображення до 5 МБ) або співробітник.
++    match /students/{studentId}/{allPaths=**} {
++      allow read: if request.auth != null;
++      allow write: if (realUser() && request.auth.uid == studentId
++                       && request.resource.size < 5 * 1024 * 1024
++                       && request.resource.contentType.matches('image/.*'))
++                   || isStaff();
++    }
++
++    match /{allPaths=**} {
++      allow read, write: if false;
++    }
++  }
++}
+diff --git a/tests/firestore.rules.test.mjs b/tests/firestore.rules.test.mjs
+new file mode 100644
+index 0000000..e9c28fd
+--- /dev/null
++++ b/tests/firestore.rules.test.mjs
+@@ -0,0 +1,111 @@
++// Запуск (потрібні Node 18+ і Java для емулятора):
++//   npm i -D @firebase/rules-unit-testing
++//   npx firebase-tools emulators:exec --only firestore,storage "node --test tests/"
++import { readFileSync } from 'node:fs';
++import { test, before, after } from 'node:test';
++import { initializeTestEnvironment, assertFails, assertSucceeds } from '@firebase/rules-unit-testing';
++import { doc, getDoc, setDoc, updateDoc, deleteDoc, collection, addDoc, query, where, getDocs } from 'firebase/firestore';
++
++let env;
++const ADMIN_EMAIL = 'dmitry.vasilievich@gmail.com';
++
++before(async () => {
++  env = await initializeTestEnvironment({
++    projectId: 'magic-lash-rules-test',
++    firestore: { rules: readFileSync('firestore.rules', 'utf8') },
++  });
++});
++after(async () => env.cleanup());
++
++const seed = async (fn) => env.withSecurityRulesDisabled(async ctx => fn(ctx.firestore()));
++const as = (uid, token = {}) => env.authenticatedContext(uid, { email: `${uid}@example.com`, email_verified: true, ...token }).firestore();
++const anon = () => env.authenticatedContext('anon1', { firebase: { sign_in_provider: 'anonymous' } }).firestore();
++
++test('seed roles', async () => {
++  await env.clearFirestore();
++  await seed(async db => {
++    await setDoc(doc(db, 'users/admin1'), { uid: 'admin1', email: 'admin1@example.com', role: 'admin' });
++    await setDoc(doc(db, 'users/staff1'), { uid: 'staff1', email: 'staff1@example.com', role: 'specialist' });
++    await setDoc(doc(db, 'users/stud1'), { uid: 'stud1', email: 'stud1@example.com', role: 'student' });
++    await setDoc(doc(db, 'invoices/INV1'), { studentId: 'stud1', status: 'partial', paid: 100, total: 500, payments: [] });
++    await setDoc(doc(db, 'invoices/INV2'), { studentId: 'other', status: 'paid', paid: 500, total: 500, payments: [] });
++    await setDoc(doc(db, 'students/stud1'), { id: 'stud1', name: 'S', enrolledCourses: [], totalPaid: 0, totalDue: 0, status: 'active' });
++  });
++});
++
++test('анонім не стає адміном і нічого не пише', async () => {
++  const db = anon();
++  await assertFails(setDoc(doc(db, 'courses/c1'), { title: 'x' }));
++  await assertFails(setDoc(doc(db, 'users/anon1'), { uid: 'anon1', email: 'anonymous', role: 'admin' }));
++  await assertFails(getDocs(collection(db, 'invoices')));
++});
++
++test('студент не може призначити собі admin', async () => {
++  const db = as('stud1');
++  await assertFails(updateDoc(doc(db, 'users/stud1'), { role: 'admin' }));
++  await assertFails(setDoc(doc(db, 'users/newbie'), { uid: 'newbie', email: 'stud1@example.com', role: 'admin' }));
++});
++
++test('новий користувач створює профіль лише як student', async () => {
++  const db = as('fresh1');
++  await assertFails(setDoc(doc(db, 'users/fresh1'), { uid: 'fresh1', email: 'fresh1@example.com', role: 'specialist' }));
++  await assertSucceeds(setDoc(doc(db, 'users/fresh1'), { uid: 'fresh1', email: 'fresh1@example.com', role: 'student' }));
++});
++
++test('стартовий адмін: тільки з підтвердженою поштою', async () => {
++  const unverified = env.authenticatedContext('x1', { email: ADMIN_EMAIL, email_verified: false }).firestore();
++  await assertFails(setDoc(doc(unverified, 'skills/s1'), { title: 't' }));
++  const verified = env.authenticatedContext('x2', { email: ADMIN_EMAIL, email_verified: true }).firestore();
++  await assertSucceeds(setDoc(doc(verified, 'skills/s1'), { title: 't' }));
++});
++
++test('рахунки: студент бачить лише свої', async () => {
++  const db = as('stud1');
++  await assertSucceeds(getDocs(query(collection(db, 'invoices'), where('studentId', '==', 'stud1'))));
++  await assertFails(getDocs(collection(db, 'invoices')));
++  await assertFails(getDoc(doc(db, 'invoices/INV2')));
++});
++
++test('рахунки: студент може подати лише unpaid-заявку, але не поставити paid', async () => {
++  const db = as('stud1');
++  await assertSucceeds(setDoc(doc(db, 'invoices/INV-NEW1'), { studentId: 'stud1', status: 'unpaid', paid: 0, total: 300, payments: [] }));
++  await assertFails(setDoc(doc(db, 'invoices/INV-NEW2'), { studentId: 'stud1', status: 'paid', paid: 300, total: 300, payments: [] }));
++  await assertFails(setDoc(doc(db, 'invoices/INV-NEW3'), { studentId: 'other', status: 'unpaid', paid: 0, total: 300, payments: [] }));
++  await assertFails(updateDoc(doc(db, 'invoices/INV1'), { paid: 500, status: 'paid' }));
++  await assertFails(deleteDoc(doc(db, 'invoices/INV1')));
++});
++
++test('адмін керує рахунками, співробітник тільки читає', async () => {
++  await assertSucceeds(updateDoc(doc(as('admin1'), 'invoices/INV1'), { paid: 200 }));
++  await assertSucceeds(getDocs(collection(as('staff1'), 'invoices')));
++  await assertFails(updateDoc(doc(as('staff1'), 'invoices/INV1'), { paid: 300 }));
++});
++
++test('студент: профіль — лише контактні поля', async () => {
++  const db = as('stud1');
++  await assertSucceeds(updateDoc(doc(db, 'students/stud1'), { phone: '+90500', updatedAt: new Date() }));
++  await assertFails(updateDoc(doc(db, 'students/stud1'), { enrolledCourses: ['c1'] }));
++  await assertFails(updateDoc(doc(db, 'students/stud1'), { totalPaid: 999 }));
++});
++
++test('співробітник: курси й база знань так, видалення та команда ні', async () => {
++  const db = as('staff1');
++  await assertSucceeds(setDoc(doc(db, 'courses/c1'), { title: 'x' }));
++  await assertSucceeds(setDoc(doc(db, 'knowledgeBase/k1'), { title: 'x' }));
++  await assertFails(deleteDoc(doc(db, 'courses/c1')));
++  await assertFails(setDoc(doc(db, 'staff/st1'), { name: 'x' }));
++  await assertFails(setDoc(doc(db, 'skills/s2'), { title: 'x' }));
++});
++
++test('журнал ARI: дописувати можна, змінювати чи читати чужим — ні', async () => {
++  const db = as('staff1');
++  const ref = await assertSucceeds(addDoc(collection(db, 'auditLog'), { actorUid: 'staff1', action: 'NAVIGATE', status: 'executed' }));
++  await assertFails(addDoc(collection(db, 'auditLog'), { actorUid: 'someone-else', action: 'X', status: 'executed' }));
++  await assertFails(updateDoc(ref, { status: 'rejected' }));
++  await assertFails(getDocs(collection(db, 'auditLog')));
++  await assertSucceeds(getDocs(collection(as('admin1'), 'auditLog')));
++});
++
++test('невідомі колекції закриті', async () => {
++  await assertFails(setDoc(doc(as('admin1'), 'secrets/x'), { a: 1 }));
++});
+-- 
+2.43.0

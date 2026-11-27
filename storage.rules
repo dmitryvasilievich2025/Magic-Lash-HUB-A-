@@ -1,0 +1,53 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+
+    function realUser() {
+      return request.auth != null && request.auth.token.firebase.sign_in_provider != 'anonymous';
+    }
+    function bootstrapAdmin() {
+      return realUser() && request.auth.token.email_verified == true
+        && request.auth.token.email in [
+          'dmitry.vasilievich@gmail.com',
+          'mgmstudio.is@gmail.com',
+          'mglstudio.is@gmail.com',
+          'mgstudio.is@gmail.com'
+        ];
+    }
+    function role() {
+      return firestore.get(/databases/(default)/documents/users/$(request.auth.uid)).data.role;
+    }
+    function hasUserDoc() {
+      return firestore.exists(/databases/(default)/documents/users/$(request.auth.uid));
+    }
+    function isAdmin() { return bootstrapAdmin() || (realUser() && hasUserDoc() && role() == 'admin'); }
+    function isStaff() { return isAdmin() || (realUser() && hasUserDoc() && role() == 'specialist'); }
+
+    // Матеріали курсів і бази знань: читають авторизовані, вантажать співробітники.
+    match /courses/{allPaths=**} {
+      allow read: if request.auth != null;
+      allow write: if isStaff() && request.resource.size < 300 * 1024 * 1024;
+    }
+    match /knowledge/{allPaths=**} {
+      allow read: if isStaff();
+      allow write: if isStaff() && request.resource.size < 50 * 1024 * 1024;
+    }
+    match /staff/{allPaths=**} {
+      allow read: if request.auth != null;
+      allow write: if isAdmin() && request.resource.size < 5 * 1024 * 1024;
+    }
+
+    // Аватар студента: власник (лише зображення до 5 МБ) або співробітник.
+    match /students/{studentId}/{allPaths=**} {
+      allow read: if request.auth != null;
+      allow write: if (realUser() && request.auth.uid == studentId
+                       && request.resource.size < 5 * 1024 * 1024
+                       && request.resource.contentType.matches('image/.*'))
+                   || isStaff();
+    }
+
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}

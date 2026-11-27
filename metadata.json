@@ -1,8 +1,9 @@
 {
-  "name": "Magic Lash HUB AI",
+  "name": "ED TEACH Magic AI",
   "description": "Інтелектуальна платформа для навчання та управління фінансами в індустрії краси з використанням Gemini та Veo.",
   "requestFramePermissions": [
     "camera",
     "microphone"
-  ]
+  ],
+  "majorCapabilities": []
 }

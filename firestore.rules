@@ -1,34 +1,123 @@
-
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
-    
-    // Перевірка авторизації
-    function isAuthenticated() {
-      return request.auth != null;
+
+    // ───────────── Ідентифікація ─────────────
+    function signedIn() { return request.auth != null; }
+
+    // Анонімні користувачі = гості: ніяких прав на запис і на персональні дані.
+    function realUser() {
+      return signedIn() && request.auth.token.firebase.sign_in_provider != 'anonymous';
     }
 
-    // Правила для користувачів
+    // Стартові адміни: підтверджена пошта + точний збіг (дубль списку з services/firebase.ts).
+    function bootstrapAdmin() {
+      return realUser()
+        && request.auth.token.email_verified == true
+        && request.auth.token.email in [
+          'dmitry.vasilievich@gmail.com',
+          'mgmstudio.is@gmail.com',
+          'mglstudio.is@gmail.com',
+          'mgstudio.is@gmail.com'
+        ];
+    }
+
+    function userDocPath() {
+      return /databases/$(database)/documents/users/$(request.auth.uid);
+    }
+    function hasRole(r) {
+      return realUser() && exists(userDocPath()) && get(userDocPath()).data.role == r;
+    }
+    function isAdmin() { return bootstrapAdmin() || hasRole('admin'); }
+    function isStaff() { return isAdmin() || hasRole('specialist'); }
+
+    // ───────────── Користувачі ─────────────
+    // Роль змінює лише адмін. Користувач не може підняти собі права.
     match /users/{userId} {
-      allow read: if isAuthenticated();
-      allow write: if isAuthenticated() && request.auth.uid == userId;
+      allow read: if realUser() && (request.auth.uid == userId || isAdmin());
+
+      allow create: if realUser()
+        && request.auth.uid == userId
+        && request.resource.data.uid == userId
+        && request.resource.data.email.lower() == request.auth.token.email.lower()
+        && (request.resource.data.role == 'student' || bootstrapAdmin());
+
+      allow update: if isAdmin()
+        || (realUser() && request.auth.uid == userId
+            && !request.resource.data.diff(resource.data).affectedKeys()
+                 .hasAny(['role', 'uid', 'email', 'createdAt']));
+
+      allow delete: if isAdmin();
     }
 
-    // Правила для курсів - дозволяємо читання всім, запис усім авторизованим (Адмінам/Спеціалістам)
+    // ───────────── Курси ─────────────
+    // Вітрина публічна; редагують співробітники, видаляє адмін.
     match /courses/{courseId} {
       allow read: if true;
-      allow write: if isAuthenticated();
+      allow create, update: if isStaff();
+      allow delete: if isAdmin();
     }
 
-    // Правила для інвойсів
+    // ───────────── Студенти ─────────────
+    match /students/{studentId} {
+      allow read: if isStaff() || (realUser() && request.auth.uid == studentId);
+
+      // Свою картку студент може створити лише «порожньою»: без курсів і платежів.
+      allow create: if isStaff()
+        || (realUser() && request.auth.uid == studentId
+            && request.resource.data.get('enrolledCourses', []) == []
+            && request.resource.data.get('totalPaid', 0) == 0
+            && request.resource.data.get('totalDue', 0) == 0);
+
+      // У власному профілі студент змінює лише контактні поля.
+      allow update: if isStaff()
+        || (realUser() && request.auth.uid == studentId
+            && request.resource.data.diff(resource.data).affectedKeys()
+                 .hasOnly(['id', 'name', 'email', 'phone', 'messenger', 'avatar', 'bio', 'source', 'updatedAt']));
+
+      allow delete: if isAdmin();
+    }
+
+    // ───────────── Команда ─────────────
+    match /staff/{staffId} {
+      allow read: if isStaff();
+      allow write: if isAdmin();
+    }
+
+    // ───────────── Рахунки ─────────────
+    // Студент бачить свої рахунки й може лише ПОДАТИ заявку (paid = 0, unpaid).
+    // Оплату фіксує адмін.
     match /invoices/{invoiceId} {
-      allow read: if isAuthenticated();
-      allow write: if isAuthenticated();
+      allow read: if isStaff()
+        || (realUser() && resource.data.studentId == request.auth.uid);
+
+      allow create: if isAdmin()
+        || (realUser()
+            && request.resource.data.studentId == request.auth.uid
+            && request.resource.data.status == 'unpaid'
+            && request.resource.data.get('paid', 0) == 0
+            && request.resource.data.get('payments', []) == []);
+
+      allow update, delete: if isAdmin();
     }
 
-    // Загальні правила для всього іншого
-    match /{document=**} {
-      allow read, write: if isAuthenticated();
+    // ───────────── База знань ─────────────
+    match /knowledgeBase/{entryId} {
+      allow read, write: if isStaff();
     }
+
+    // ───────────── Скіли та журнал ARI ─────────────
+    match /skills/{skillId} {
+      allow read: if isStaff();
+      allow write: if isAdmin();
+    }
+
+    match /auditLog/{entryId} {
+      allow create: if realUser() && request.resource.data.actorUid == request.auth.uid;
+      allow read: if isAdmin();
+      allow update, delete: if false;
+    }
+
+    // Все інше заборонено.
   }
 }
