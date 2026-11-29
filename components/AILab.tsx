@@ -15,6 +15,7 @@ const AILab: React.FC<Props> = ({ lang }) => {
   const [isGenerating, setIsGenerating] = useState(false);
   const [videoResult, setVideoResult] = useState<string | null>(null);
   const [analysisResult, setAnalysisResult] = useState<AuditResult | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
   
   const [previewImage, setPreviewImage] = useState<string | null>(null);
   const [afterImage, setAfterImage] = useState<string | null>(null);
@@ -67,14 +68,11 @@ const AILab: React.FC<Props> = ({ lang }) => {
   const resetState = () => {
       setVideoResult(null);
       setAnalysisResult(null);
+      setErrorMsg(null);
   };
 
   const processTool = async () => {
-    if (typeof (window as any).aistudio !== 'undefined') {
-      const hasKey = await (window as any).aistudio.hasSelectedApiKey();
-      if (!hasKey) await (window as any).aistudio.openSelectKey();
-    }
-
+    setErrorMsg(null);
     setIsGenerating(true);
     try {
       if (activeTool === 'video') {
@@ -92,9 +90,9 @@ const AILab: React.FC<Props> = ({ lang }) => {
         const analysis = await analyzeLashWork(images, finalPrompt);
         setAnalysisResult(analysis);
       }
-    } catch (error: any) {
+    } catch (error: unknown) {
       console.error(error);
-      alert(error instanceof Error ? error.message : "Error occurred");
+      setErrorMsg(error instanceof Error ? error.message : "Сталася помилка під час обробки запиту.");
     } finally {
       setIsGenerating(false);
     }
@@ -204,6 +202,12 @@ const AILab: React.FC<Props> = ({ lang }) => {
                 <input type="file" hidden ref={fileInputRef} onChange={(e) => handleFileUpload(e, 'before')} />
                 <input type="file" hidden ref={afterInputRef} onChange={(e) => handleFileUpload(e, 'after')} />
               </div>
+
+              {errorMsg && (
+                <div role="alert" className="p-4 rounded-2xl bg-red-500/10 border border-red-500/30 text-red-300 text-xs font-medium">
+                  {errorMsg}
+                </div>
+              )}
 
               <button 
                 onClick={processTool}

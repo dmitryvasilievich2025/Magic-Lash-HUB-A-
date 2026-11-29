@@ -1,4 +1,6 @@
 import { Course, Language, Skill, TabType, UserRole } from '../types';
+import { HUB_ZONES, HUB_ZONE_ORDER, HubZoneId, mapAppRoleToHubRole } from '../types/hub3d';
+import { useHub3DStore } from '../stores/useHub3DStore';
 import { skillsForRole } from './skills';
 
 export interface WebMCPToolCallResult {
@@ -34,10 +36,10 @@ export interface WebMCPConfig {
 }
 
 const ALLOWED_TABS_BY_ROLE: Record<UserRole, TabType[]> = {
-  guest: ['showcase', 'guest-chat'],
-  student: ['showcase', 'my-courses', 'live-assistant', 'finance'],
-  specialist: ['showcase', 'specialist-dashboard', 'live-assistant', 'courses-admin', 'finance'],
-  admin: ['showcase', 'specialist-dashboard', 'live-assistant', 'courses-admin', 'ai-lab', 'skills', 'access', 'finance'],
+  guest: ['showcase', 'hub-3d', 'guest-chat'],
+  student: ['showcase', 'hub-3d', 'my-courses', 'live-assistant', 'finance'],
+  specialist: ['showcase', 'hub-3d', 'specialist-dashboard', 'live-assistant', 'courses-admin', 'finance'],
+  admin: ['showcase', 'hub-3d', 'specialist-dashboard', 'live-assistant', 'courses-admin', 'ai-lab', 'skills', 'access', 'finance'],
 };
 
 const getModelContext = (): NavigatorModelContext | null => {
@@ -54,6 +56,7 @@ export const WEBMCP_TOOL_NAMES = [
   'list_programs',
   'open_program_details',
   'navigate_hub',
+  'focus_hub_3d_zone',
   'get_hub_skills_summary',
 ] as const;
 
@@ -151,6 +154,37 @@ export function syncWebMCPTools(config: WebMCPConfig): () => void {
         }
         onNavigate(target);
         return jsonResult({ ok: true, navigatedTo: target, role });
+      },
+    },
+    {
+      name: 'focus_hub_3d_zone',
+      description: 'Open the 3D Spatial Magic Lash HUB and guide ARI & the camera to a specific zone allowed for the current role.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          zoneId: {
+            type: 'string',
+            enum: HUB_ZONE_ORDER,
+            description: 'Target 3D HUB zone identifier.',
+          },
+        },
+        required: ['zoneId'],
+      },
+      execute: (args) => {
+        const zoneId = args?.zoneId as HubZoneId;
+        const zone = HUB_ZONES[zoneId];
+        if (!zone) {
+          return jsonResult({ ok: false, error: `Unknown zone "${String(zoneId)}".` }, true);
+        }
+        const hubRole = mapAppRoleToHubRole(role);
+        if (!zone.allowedRoles.includes(hubRole)) {
+          return jsonResult({ ok: false, error: `Zone "${zoneId}" is not permitted for role "${role}".` }, true);
+        }
+        onNavigate('hub-3d');
+        const store = useHub3DStore.getState();
+        store.setRole(hubRole);
+        store.navigateToZone(zoneId);
+        return jsonResult({ ok: true, zoneId, title: zone.title, role });
       },
     },
   ];

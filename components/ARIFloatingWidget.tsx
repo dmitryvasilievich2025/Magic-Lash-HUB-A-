@@ -3,7 +3,7 @@ import { motion, AnimatePresence } from 'motion/react';
 import {
   Bot, X, Send, Sparkles, User, Minimize2, ArrowRight, Zap
 } from 'lucide-react';
-import { GoogleGenAI, GenerateContentResponse } from "@google/genai";
+import { streamGeminiChat } from '../services/gemini';
 import { Course, Invoice, Language, PaymentRecord, Skill, Student, TabType, UserRole } from '../types';
 import {
   DEFAULT_SKILLS,
@@ -65,7 +65,7 @@ const ARIFloatingWidget = ({
   const [pendingCommands, setPendingCommands] = useState<ParsedAriCommand[]>([]);
 
   const scrollRef = useRef<HTMLDivElement>(null);
-  const chatInstanceRef = useRef<any>(null);
+  const abortControllerRef = useRef<AbortController | null>(null);
 
   const roleRef = useRef<UserRole>(role);
   const skillsRef = useRef<Skill[]>(DEFAULT_SKILLS);
@@ -152,9 +152,7 @@ const ARIFloatingWidget = ({
     }
   }, [t.intro]);
 
-  // Initialize Chat Engine with active skills & data context
-  useEffect(() => {
-    const ai = new GoogleGenAI({ apiKey: process.env.API_KEY || '' });
+  const systemInstruction = useMemo(() => {
     const courseInfo = courses.map(c =>
       `- ID: ${c.id}, Назва: ${c.title}, Ціна: $${c.price ?? 0}, Опис: ${c.description || ''}`
     ).join('\n');
@@ -162,22 +160,20 @@ const ARIFloatingWidget = ({
     const skillsPrompt = buildSkillsPrompt(skills, role);
     const skillContext = buildSkillContext(role, invoices, students, courses);
 
-    const fullInstruction = [
+    return [
       t.system,
       `\nНАЯВНІ НАПРЯМКИ У HUB:\n${courseInfo || 'Немає програм'}`,
       role === 'admin' || role === 'specialist'
         ? `\nРОЛЬ КОРИСТУВАЧА: ${role}\nАКТИВНА ВКЛАДКА: ${activeTab}\n${skillsPrompt}\n${skillContext}`
         : '',
     ].filter(Boolean).join('\n');
-
-    chatInstanceRef.current = ai.chats.create({
-      model: 'gemini-3-flash-preview',
-      config: {
-        systemInstruction: fullInstruction,
-        temperature: 0.7,
-      },
-    });
   }, [courses, t.system, role, skills, invoices, students, activeTab]);
+
+  useEffect(() => {
+    return () => {
+      abortControllerRef.current?.abort();
+    };
+  }, []);
 
   useEffect(() => {
     if (scrollRef.current) {
@@ -388,31 +384,43 @@ const ARIFloatingWidget = ({
   };
 
   const sendMessageText = async (userMsg: string) => {
-    if (!userMsg.trim() || isTyping || !chatInstanceRef.current) return;
+    const trimmed = userMsg.trim();
+    if (!trimmed || isTyping) return;
+
+    const history = messages
+      .filter((m) => m.content.trim().length > 0 && !m.isStreaming)
+      .slice(-20)
+      .map((m) => ({ role: m.role, content: m.content }));
 
     setInput('');
-    setMessages(prev => [...prev, { role: 'user', content: userMsg }]);
+    setMessages(prev => [...prev, { role: 'user', content: trimmed }]);
     setIsTyping(true);
 
-    try {
-      const result = await chatInstanceRef.current.sendMessageStream({ message: userMsg });
-      let fullResponse = '';
+    abortControllerRef.current?.abort();
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
 
+    try {
+      let fullResponse = '';
       setMessages(prev => [...prev, { role: 'assistant', content: '', isStreaming: true }]);
 
-      for await (const chunk of result) {
-        const c = chunk as GenerateContentResponse;
-        fullResponse += (c.text || '');
-
-        setMessages(prev => {
-          const newMessages = [...prev];
-          newMessages[newMessages.length - 1] = {
-            ...newMessages[newMessages.length - 1],
-            content: fullResponse,
-          };
-          return newMessages;
-        });
-      }
+      await streamGeminiChat({
+        message: trimmed,
+        history,
+        systemInstruction,
+        signal: controller.signal,
+        onChunk: (chunkText) => {
+          fullResponse += chunkText;
+          setMessages(prev => {
+            const newMessages = [...prev];
+            newMessages[newMessages.length - 1] = {
+              ...newMessages[newMessages.length - 1],
+              content: fullResponse,
+            };
+            return newMessages;
+          });
+        },
+      });
 
       const { cleanText, commands } = parseAriCommands(fullResponse);
       const idMatch = cleanText.match(/\[ID:(c[\w-]+)\]/);
@@ -434,11 +442,18 @@ const ARIFloatingWidget = ({
         commands.forEach(handleParsedCommand);
       }
     } catch (err) {
+      if ((err as { name?: string })?.name === 'AbortError') return;
       console.error(err);
-      setMessages(prev => [...prev, {
-        role: 'assistant',
-        content: lang === 'uk' ? 'Помилка мережі. Спробуйте ще раз.' : 'Connection error. Please try again.'
-      }]);
+      setMessages(prev => {
+        const last = prev[prev.length - 1];
+        const fallback = lang === 'uk' ? 'Помилка мережі. Спробуйте ще раз.' : 'Connection error. Please try again.';
+        if (last?.role === 'assistant' && last.isStreaming) {
+          const updated = [...prev];
+          updated[updated.length - 1] = { role: 'assistant', content: fallback, isStreaming: false };
+          return updated;
+        }
+        return [...prev, { role: 'assistant', content: fallback }];
+      });
     } finally {
       setIsTyping(false);
     }

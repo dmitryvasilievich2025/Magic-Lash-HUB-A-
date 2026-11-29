@@ -1,8 +1,29 @@
+import { AuditResult, Course, Section } from '../types';
 
-import { GoogleGenAI, Modality, Type } from "@google/genai";
-import { AuditResult, Lesson, Course, Section } from '../types';
+export interface ChatHistoryMessage {
+  role: 'user' | 'assistant' | 'model';
+  content: string;
+}
 
-export const getAI = () => new GoogleGenAI({ apiKey: process.env.API_KEY });
+export interface StreamGeminiChatParams {
+  message: string;
+  history?: ChatHistoryMessage[];
+  systemInstruction?: string;
+  onChunk: (chunkText: string) => void;
+  signal?: AbortSignal;
+}
+
+async function parseErrorResponse(res: Response, fallback: string): Promise<string> {
+  try {
+    const data = await res.json();
+    if (data && typeof data.error === 'string' && data.error.trim()) {
+      return data.error;
+    }
+  } catch {
+    // Ignore non-JSON error bodies
+  }
+  return `${fallback} (HTTP ${res.status})`;
+}
 
 // Функції для роботи з аудіо (Base64 <-> Uint8Array)
 export function decodeBase64(base64: string) {
@@ -42,265 +63,179 @@ export async function decodeAudioData(
 }
 
 /**
- * Аналіз одного або декількох зображень (Gemini 3 Pro) у режимі JSON
+ * Стрімінг чату через серверний проксі (/api/gemini/chat/stream)
+ */
+export const streamGeminiChat = async ({
+  message,
+  history = [],
+  systemInstruction,
+  onChunk,
+  signal,
+}: StreamGeminiChatParams): Promise<string> => {
+  const res = await fetch('/api/gemini/chat/stream', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ message, history, systemInstruction }),
+    signal,
+  });
+
+  if (!res.ok) {
+    throw new Error(await parseErrorResponse(res, 'Не вдалося підключитися до AI-чату'));
+  }
+
+  if (!res.body) {
+    throw new Error('Сервер не повернув потік відповіді.');
+  }
+
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+  let fullText = '';
+
+  const processEventBlock = (block: string): boolean => {
+    const lines = block.split('\n');
+    for (const line of lines) {
+      if (!line.startsWith('data:')) continue;
+      const payload = line.slice(5).trim();
+      if (!payload) continue;
+      if (payload === '[DONE]') return true;
+
+      let parsed: { text?: string; error?: string };
+      try {
+        parsed = JSON.parse(payload);
+      } catch {
+        continue;
+      }
+
+      if (parsed.error) {
+        throw new Error(parsed.error);
+      }
+      if (parsed.text) {
+        fullText += parsed.text;
+        onChunk(parsed.text);
+      }
+    }
+    return false;
+  };
+
+  while (true) {
+    const { value, done } = await reader.read();
+    if (done) break;
+
+    buffer += decoder.decode(value, { stream: true });
+    const parts = buffer.split('\n\n');
+    buffer = parts.pop() || '';
+
+    for (const part of parts) {
+      if (processEventBlock(part)) {
+        return fullText;
+      }
+    }
+  }
+
+  buffer += decoder.decode();
+  if (buffer.trim()) {
+    processEventBlock(buffer);
+  }
+
+  return fullText;
+};
+
+/**
+ * Аналіз одного або декількох зображень у режимі JSON через серверний проксі
  */
 export const analyzeLashWork = async (images: string[], prompt: string): Promise<AuditResult> => {
-  const ai = getAI();
-  const parts = images.map(img => ({
-    inlineData: { data: img, mimeType: 'image/jpeg' }
-  }));
-  
-  const response = await ai.models.generateContent({
-    model: 'gemini-3-pro-preview',
-    contents: {
-      parts: [...parts, { text: prompt }]
-    },
-    config: {
-      responseMimeType: "application/json",
-      responseSchema: {
-        type: Type.OBJECT,
-        properties: {
-          overallScore: { type: Type.NUMBER, description: "Загальний бал від 1 до 10, може бути десятковим." },
-          scoreBreakdown: {
-            type: Type.OBJECT,
-            properties: {
-              symmetry: { type: Type.NUMBER, description: "Оцінка симетрії від 1 до 10." },
-              direction: { type: Type.NUMBER, description: "Оцінка напрямку від 1 до 10." },
-              cleanliness: { type: Type.NUMBER, description: "Оцінка чистоти склейок від 1 до 10." },
-            },
-            required: ["symmetry", "direction", "cleanliness"]
-          },
-          strengths: {
-            type: Type.ARRAY,
-            items: { type: Type.STRING },
-            description: "Масив з 2-3 речень, що описують сильні сторони роботи."
-          },
-          improvements: {
-            type: Type.ARRAY,
-            items: { type: Type.STRING },
-            description: "Масив з 2-3 речень, що описують зони для покращення."
-          },
-          advice: { type: Type.STRING, description: "Детальна порада рівня 'Master-Level' для покращення техніки." }
-        },
-        required: ["overallScore", "scoreBreakdown", "strengths", "improvements", "advice"]
-      },
-    }
+  const res = await fetch('/api/gemini/analyze-lash-work', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ images, prompt }),
   });
 
-  if (!response.text) {
-    throw new Error("AI response is empty.");
+  if (!res.ok) {
+    throw new Error(await parseErrorResponse(res, 'Помилка аналізу роботи'));
   }
-  return JSON.parse(response.text);
+
+  return await res.json();
 };
 
 /**
- * Генерація структури курсу з тексту (Gemini 3 Flash)
+ * Генерація структури курсу з тексту через серверний проксі
  */
 export const generateCourseStructure = async (rawText: string): Promise<Section[]> => {
-  const ai = getAI();
-  
-  const response = await ai.models.generateContent({
-    model: 'gemini-3-flash-preview',
-    contents: `
-      Analyze the following unstructured text.
-      Organize it into a structured array of SECTIONS -> LESSONS -> STEPS for a learning platform.
-      
-      RULES:
-      1. Group content into logical Sections (Modules).
-      2. Inside Sections, create Lessons.
-      3. Inside Lessons, create Steps.
-      4. Steps can be 'lecture' or 'quiz'.
-      5. Extract URLs for media if present.
-      6. Provide descriptions for everything.
-      
-      TEXT TO ANALYZE:
-      ${rawText}
-    `,
-    config: {
-      responseMimeType: "application/json",
-      responseSchema: {
-        type: Type.ARRAY,
-        items: {
-          type: Type.OBJECT,
-          properties: {
-            title: { type: Type.STRING },
-            description: { type: Type.STRING },
-            lessons: {
-              type: Type.ARRAY,
-              items: {
-                type: Type.OBJECT,
-                properties: {
-                   title: { type: Type.STRING },
-                   description: { type: Type.STRING },
-                   steps: {
-                      type: Type.ARRAY,
-                      items: {
-                         type: Type.OBJECT,
-                         properties: {
-                            title: { type: Type.STRING },
-                            description: { type: Type.STRING },
-                            type: { type: Type.STRING, enum: ["lecture", "quiz", "interaction"] },
-                            media: { type: Type.STRING },
-                            aiPrompt: { type: Type.STRING },
-                            ragQuery: { type: Type.STRING },
-                            // Legacy quiz fields if single
-                            question: { type: Type.STRING },
-                            correctAnswer: { type: Type.STRING },
-                            // Array for full quiz
-                            quizQuestions: {
-                               type: Type.ARRAY,
-                               items: {
-                                  type: Type.OBJECT,
-                                  properties: {
-                                     question: { type: Type.STRING },
-                                     options: { type: Type.ARRAY, items: { type: Type.STRING }},
-                                     correctOptionIndex: { type: Type.NUMBER }
-                                  }
-                               }
-                            }
-                         },
-                         required: ["title", "type"]
-                      }
-                   }
-                },
-                required: ["title", "steps"]
-              }
-            }
-          },
-          required: ["title", "lessons"]
-        }
-      }
-    }
+  const res = await fetch('/api/gemini/course-structure', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ rawText }),
   });
 
-  if (!response.text) {
-    throw new Error("Failed to generate course structure");
+  if (!res.ok) {
+    throw new Error(await parseErrorResponse(res, 'Не вдалося згенерувати структуру курсу'));
   }
 
-  // Parse and normalize IDs
-  const data = JSON.parse(response.text);
-  return data.map((sec: any, sIdx: number) => ({
-    id: `sec-${Date.now()}-${sIdx}`,
-    title: sec.title,
-    description: sec.description || '',
-    lessons: sec.lessons.map((les: any, lIdx: number) => ({
-      id: `l-${Date.now()}-${sIdx}-${lIdx}`,
-      title: les.title,
-      description: les.description || '',
-      steps: les.steps.map((step: any, stIdx: number) => ({
-        id: (sIdx + 1) * 1000 + (lIdx + 1) * 100 + stIdx,
-        ...step,
-        quizQuestions: step.quizQuestions?.map((q: any, qIdx: number) => ({
-           id: `q-${Date.now()}-${qIdx}`,
-           ...q
-        }))
-      }))
-    }))
-  }));
+  const data = await res.json();
+  return Array.isArray(data?.sections) ? data.sections : [];
 };
 
 /**
- * Генерація маркетингового опису курсу на основі програми
+ * Генерація маркетингового опису курсу на основі програми через серверний проксі
  */
 export const generateCourseSummary = async (course: Course): Promise<string> => {
-  const ai = getAI();
-  
-  // Flatten structure for prompt
-  const structure = course.sections?.map(s => 
-    `Section: ${s.title}\n` + s.lessons.map(l => 
-       `  Lesson: ${l.title}\n` + l.steps.map(step => `    - ${step.title}`).join('\n')
-    ).join('\n')
-  ).join('\n\n') || '';
-
-  const response = await ai.models.generateContent({
-    model: 'gemini-3-flash-preview',
-    contents: `
-      Act as a professional educational copywriter for the Beauty Industry (Lash & Brow).
-      Write a compelling, structured course description (summary).
-      
-      Course Title: ${course.title}
-      
-      Curriculum Structure:
-      ${structure}
-      
-      Generate ONLY the description text.
-    `
+  const res = await fetch('/api/gemini/course-summary', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      title: course.title,
+      sections: course.sections || [],
+    }),
   });
 
-  return response.text?.trim() || '';
+  if (!res.ok) {
+    throw new Error(await parseErrorResponse(res, 'Не вдалося згенерувати опис курсу'));
+  }
+
+  const data = await res.json();
+  return typeof data?.summary === 'string' ? data.summary : '';
 };
 
 /**
- * Генерація розумного контенту для полів курсу (Smart Autofill)
+ * Генерація розумного контенту для полів курсу (Smart Autofill) через серверний проксі
  */
 export const generateSmartContent = async (
-  context: { 
-    courseTitle: string; 
-    lessonTitle: string; 
+  context: {
+    courseTitle: string;
+    lessonTitle: string;
     stepTitle?: string;
     existingContent?: string;
-  }, 
+  },
   targetField: 'aiPrompt' | 'videoPrompt' | 'interactionPrompt'
 ): Promise<string> => {
-  const ai = getAI();
-  
-  let systemPrompt = '';
-  if (targetField === 'aiPrompt') {
-    systemPrompt = "You are an educational content creator. Generate a detailed summary/description for a lesson step. Focus on theory, key concepts, and what the student will learn.";
-  } else if (targetField === 'videoPrompt') {
-    systemPrompt = "You are a director for educational videos. Create a detailed visual script for a 1-minute video generation (using Veo). Describe the scene, camera angles (macro/close-up), lighting (studio/soft), and action. The subject is Beauty/Lash industry.";
-  } else if (targetField === 'interactionPrompt') {
-    systemPrompt = "You are configuring an AI Tutor persona (ARI). Write instructions for the AI on how to teach this specific step. Define what questions to ask the student, what to explain, and tone of voice (professional, encouraging).";
-  }
-
-  const response = await ai.models.generateContent({
-    model: 'gemini-3-flash-preview',
-    contents: `
-      ${systemPrompt}
-
-      CONTEXT:
-      Course: ${context.courseTitle}
-      Lesson: ${context.lessonTitle}
-      Step: ${context.stepTitle || 'Intro'}
-      Additional Info: ${context.existingContent || 'N/A'}
-
-      Generate the content for the '${targetField}' field. Output ONLY the generated text, no markdown or labels.
-    `
+  const res = await fetch('/api/gemini/smart-content', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ context, targetField }),
   });
 
-  return response.text?.trim() || '';
+  if (!res.ok) {
+    throw new Error(await parseErrorResponse(res, 'Помилка генерації контенту'));
+  }
+
+  const data = await res.json();
+  return typeof data?.text === 'string' ? data.text : '';
 };
 
 /**
- * Генерація відео (Veo 3.1)
- * Повертає Blob для подальшого завантаження або відображення.
+ * Генерація відео через серверний проксі
  */
 export const generateEducationalVideo = async (prompt: string, imageBase64?: string): Promise<Blob> => {
-  const ai = getAI();
-  let operation = await ai.models.generateVideos({
-    model: 'veo-3.1-fast-generate-preview',
-    prompt: prompt,
-    ...(imageBase64 && {
-      image: {
-        imageBytes: imageBase64,
-        mimeType: 'image/png'
-      }
-    }),
-    config: {
-      numberOfVideos: 1,
-      aspectRatio: '16:9',
-      resolution: '1080p'
-    }
+  const res = await fetch('/api/gemini/generate-video', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ prompt, imageBase64 }),
   });
 
-  while (!operation.done) {
-    await new Promise(resolve => setTimeout(resolve, 10000));
-    operation = await ai.operations.getVideosOperation({ operation: operation });
+  if (!res.ok) {
+    throw new Error(await parseErrorResponse(res, 'Помилка генерації відео'));
   }
 
-  const downloadLink = operation.response?.generatedVideos?.[0]?.video?.uri;
-  if (!downloadLink) throw new Error("Video generation failed: No download link provided");
-
-  const response = await fetch(`${downloadLink}&key=${process.env.API_KEY}`);
-  return await response.blob();
+  return await res.blob();
 };

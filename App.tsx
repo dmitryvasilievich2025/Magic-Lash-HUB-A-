@@ -2,7 +2,7 @@
 import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { 
   BookOpen, DollarSign, Layout, Sparkles, Mic, 
-  ShoppingBag, UserCircle, LogOut, KeyRound, WifiOff,
+  ShoppingBag, UserCircle, LogOut, KeyRound, WifiOff, Box,
   Shield, Users, User, UserPlus, LayoutDashboard, LogIn, Loader2,
   Globe, Check, Zap, X, Eye
 } from 'lucide-react';
@@ -18,10 +18,13 @@ import GuestChat from './components/GuestChat';
 import SpecialistDashboard from './components/SpecialistDashboard';
 import SkillsManager from './components/SkillsManager';
 import AccessManager from './components/AccessManager';
+import Hub3DView from './components/hub3d/Hub3DView';
 import PWAInstallButton from './components/PWAInstallButton';
 import { useOnlineStatus } from './hooks/useOnlineStatus';
 import { DEFAULT_SKILLS, subscribeToSkills } from './services/skills';
 import { syncWebMCPTools } from './services/webmcp';
+import { mapAppRoleToHubRole } from './types/hub3d.types';
+import { useHub3DStore } from './store/useHub3DStore';
 import { auth, db, loginWithGoogle, logout, saveInvoiceToDB, syncUserProfile, registerWithEmail, loginWithEmail, loginAnonymously, subscribeToCourses, saveCourseToDB, subscribeToStudents } from './services/firebase';
 
 import ARIFloatingWidget from './components/ARIFloatingWidget';
@@ -39,7 +42,12 @@ const App: React.FC = () => {
   const [user, setUser] = useState<any>(null);
   const [realRole, setRealRole] = useState<UserRole>('guest');
   const [role, setRole] = useState<UserRole>('guest');
-  const [activeTab, setActiveTab] = useState<TabType>('showcase');
+  const [activeTab, setActiveTab] = useState<TabType>(() => {
+    if (typeof window !== 'undefined' && window.location.pathname.replace(/\/+$/, '') === '/hub-3d') {
+      return 'hub-3d';
+    }
+    return 'showcase';
+  });
   const [isSidebarOpen, setIsSidebarOpen] = useState(true);
   const [invoices, setInvoices] = useState<Invoice[]>([]);
   const [userProfile, setUserProfile] = useState<any>(null);
@@ -57,10 +65,44 @@ const App: React.FC = () => {
   const [skills, setSkills] = useState<Skill[]>(DEFAULT_SKILLS);
   const [isLoadingCourses, setIsLoadingCourses] = useState(true);
   const [activeCourseId, setActiveCourseId] = useState<string | null>(null);
+  const lastNon3DTabRef = useRef<TabType>('showcase');
+  const setHub3DRole = useHub3DStore((state) => state.setRole);
+
+  // Передача актуальної ролі з Firebase Auth / View Mode у стор 3D-модуля
+  useEffect(() => {
+    setHub3DRole(mapAppRoleToHubRole(role));
+  }, [role, setHub3DRole]);
+
+  useEffect(() => {
+    if (activeTab !== 'hub-3d') {
+      lastNon3DTabRef.current = activeTab;
+    }
+  }, [activeTab]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const handlePopState = () => {
+      const path = window.location.pathname.replace(/\/+$/, '');
+      setActiveTab(path === '/hub-3d' ? 'hub-3d' : lastNon3DTabRef.current);
+    };
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, []);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const currentPath = window.location.pathname.replace(/\/+$/, '') || '/';
+    if (activeTab === 'hub-3d' && currentPath !== '/hub-3d') {
+      window.history.pushState({ hub3d: true }, '', '/hub-3d');
+    } else if (activeTab !== 'hub-3d' && currentPath === '/hub-3d') {
+      window.history.pushState({}, '', '/');
+    }
+  }, [activeTab]);
 
   useEffect(() => {
     const unsubscribe = auth.onAuthStateChanged(async (currentUser) => {
       setUser(currentUser);
+      const isHub3DRoute = typeof window !== 'undefined' && window.location.pathname.replace(/\/+$/, '') === '/hub-3d';
       if (currentUser) {
         try {
           const profile = await syncUserProfile(currentUser);
@@ -69,7 +111,7 @@ const App: React.FC = () => {
           setRealRole(userRole);
           setRole(userRole);
           
-          if (activeTab === 'showcase' || activeTab === 'guest-chat') {
+          if (!isHub3DRoute && (activeTab === 'showcase' || activeTab === 'guest-chat')) {
             if (userRole === 'admin' || userRole === 'specialist') setActiveTab('specialist-dashboard');
             else if (userRole !== 'guest') setActiveTab('my-courses');
           }
@@ -81,7 +123,9 @@ const App: React.FC = () => {
         setRealRole('guest');
         setRole('guest');
         setUserProfile(null);
-        setActiveTab('showcase');
+        if (!isHub3DRoute) {
+          setActiveTab('showcase');
+        }
       }
     });
     return () => unsubscribe();
@@ -169,6 +213,7 @@ const App: React.FC = () => {
     const translations = {
       uk: {
         showcase: 'Вітрина',
+        hub3d: '3D Простір',
         guestChat: 'ARI Помічник',
         myDashboard: 'Мій Кабінет',
         specialistHub: 'HUB Управління',
@@ -184,6 +229,7 @@ const App: React.FC = () => {
       },
       en: {
         showcase: 'Showcase',
+        hub3d: '3D Space',
         guestChat: 'ARI Assistant',
         myDashboard: 'My Dashboard',
         specialistHub: 'HUB Control',
@@ -204,6 +250,7 @@ const App: React.FC = () => {
   const sidebarItems = useMemo(() => {
     const allItems = [
       { id: 'showcase', icon: ShoppingBag, label: t.showcase, roles: ['guest', 'student', 'admin', 'specialist'] },
+      { id: 'hub-3d', icon: Box, label: t.hub3d, roles: ['guest', 'student', 'admin', 'specialist'] },
       { id: 'guest-chat', icon: Sparkles, label: t.guestChat, roles: ['guest'] },
       { id: 'specialist-dashboard', icon: LayoutDashboard, label: t.specialistHub, roles: ['admin', 'specialist'] },
       { id: 'my-courses', icon: UserCircle, label: t.myDashboard, roles: ['student'] },
@@ -429,6 +476,18 @@ const App: React.FC = () => {
 
         <div className="flex-1 min-h-0 flex flex-col relative">
           {activeTab === 'showcase' && <Showcase lang={language} user={user} role={role} onPurchase={saveInvoiceToDB} onNavigate={setActiveTab} courses={courses} isLoading={isLoadingCourses} onSetActiveCourse={setActiveCourseId} />}
+          {activeTab === 'hub-3d' && (
+            <Hub3DView
+              lang={language}
+              role={role}
+              canPreviewRoles={realRole === 'admin'}
+              courses={courses}
+              students={students}
+              invoices={invoices}
+              onNavigate={setActiveTab}
+              onExit3D={() => setActiveTab(lastNon3DTabRef.current || 'showcase')}
+            />
+          )}
           {activeTab === 'specialist-dashboard' && (role === 'admin' || role === 'specialist') && <SpecialistDashboard lang={language} courses={courses} invoices={invoices} isLoading={isLoadingCourses} onNavigate={setActiveTab} onSetActiveCourse={setActiveCourseId} onAddInvoice={saveInvoiceToDB} />}
           {activeTab === 'my-courses' && role === 'student' && <StudentDashboard lang={language} activeCourse={activeCourse} courses={courses} invoices={invoices} onSetActiveCourse={setActiveCourseId} />}
           {activeTab === 'courses-admin' && (role === 'admin' || role === 'specialist') && (

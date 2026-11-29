@@ -259,7 +259,7 @@ export const buildSkillsPrompt = (skills: Skill[], role: UserRole): string => {
       \`\`\`json
       {"action":"<ACTION>","skill":"<skill id>","payload":{...}}
       \`\`\`
-      Available tabs for NAVIGATE: "showcase", "specialist-dashboard", "courses-admin", "ai-lab", "finance", "skills", "access", "live-assistant".
+      Available tabs for NAVIGATE: "showcase", "hub-3d", "specialist-dashboard", "courses-admin", "ai-lab", "finance", "skills", "access", "live-assistant".
       Any action that changes data is NOT executed immediately: the user must confirm it on screen. Never say that the change is already made — say that you have prepared it and ask the user to confirm.
 
 ${blocks}

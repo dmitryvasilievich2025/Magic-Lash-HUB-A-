@@ -1,6 +1,6 @@
 import React, { useState, useRef, useEffect, useMemo } from 'react';
 import { Send, Loader2, Sparkles, MessageCircle, User, Bot, ShoppingBag, ArrowRight, Zap, HelpCircle, GraduationCap, Star, X, Info, Shield } from 'lucide-react';
-import { GoogleGenAI, GenerateContentResponse } from "@google/genai";
+import { streamGeminiChat } from '../services/gemini';
 import { Course, TabType, Invoice, Language } from '../types';
 
 interface Props {
@@ -82,23 +82,21 @@ const GuestChat: React.FC<Props> = ({ courses, onPurchase, onNavigate, lang }) =
   const [input, setInput] = useState('');
   const [isTyping, setIsTyping] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null);
-  const chatInstanceRef = useRef<any>(null);
+  const abortControllerRef = useRef<AbortController | null>(null);
 
-  // Ініціалізація чату
-  useEffect(() => {
-    const ai = new GoogleGenAI({ apiKey: process.env.API_KEY });
-    const courseInfo = courses.map(c => 
+  const systemInstruction = useMemo(() => {
+    const courseInfo = courses.map(c =>
       `- ID: ${c.id}, Назва: ${c.title}, Ціна: $${c.price}, Опис: ${c.description}`
     ).join('\n');
 
-    chatInstanceRef.current = ai.chats.create({
-      model: 'gemini-3-flash-preview',
-      config: {
-        systemInstruction: `${t.system}\n\nНАЯВНІ НАПРЯМКИ У HUB:\n${courseInfo}`,
-        temperature: 0.7,
-      },
-    });
+    return `${t.system}\n\nНАЯВНІ НАПРЯМКИ У HUB:\n${courseInfo}`;
   }, [courses, t.system]);
+
+  useEffect(() => {
+    return () => {
+      abortControllerRef.current?.abort();
+    };
+  }, []);
 
   useEffect(() => {
     if (scrollRef.current) {
@@ -110,45 +108,54 @@ const GuestChat: React.FC<Props> = ({ courses, onPurchase, onNavigate, lang }) =
   }, [messages, isTyping]);
 
   const handleSend = async (text: string) => {
-    if (!text.trim() || isTyping || !chatInstanceRef.current) return;
-
     const userMessage = text.trim();
+    if (!userMessage || isTyping) return;
+
+    const history = messages
+      .filter(m => m.content.trim().length > 0 && !m.isStreaming)
+      .slice(-20)
+      .map(m => ({ role: m.role, content: m.content }));
+
     setInput('');
     setMessages(prev => [...prev, { role: 'user', content: userMessage }]);
     setIsTyping(true);
 
+    abortControllerRef.current?.abort();
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+
     try {
-      const result = await chatInstanceRef.current.sendMessageStream({ message: userMessage });
-      
       let fullResponse = '';
       setMessages(prev => [...prev, { role: 'assistant', content: '', isStreaming: true }]);
 
-      for await (const chunk of result) {
-        const c = chunk as GenerateContentResponse;
-        const chunkText = c.text || '';
-        fullResponse += chunkText;
-        
-        setMessages(prev => {
-          const newMessages = [...prev];
-          const lastIndex = newMessages.length - 1;
-          newMessages[lastIndex] = { ...newMessages[lastIndex], content: fullResponse };
-          return newMessages;
-        });
-      }
+      await streamGeminiChat({
+        message: userMessage,
+        history,
+        systemInstruction,
+        signal: controller.signal,
+        onChunk: (chunkText) => {
+          fullResponse += chunkText;
+          setMessages(prev => {
+            const newMessages = [...prev];
+            const lastIndex = newMessages.length - 1;
+            newMessages[lastIndex] = { ...newMessages[lastIndex], content: fullResponse };
+            return newMessages;
+          });
+        },
+      });
 
-      // Після завершення стрімінгу перевіряємо на ID курсу
-      const idMatch = fullResponse.match(/\[ID:(c\d+)\]/);
+      const idMatch = fullResponse.match(/\[ID:(c[\w-]+)\]/);
       if (idMatch) {
         const courseId = idMatch[1];
-        const cleanText = fullResponse.replace(/\[ID:c\d+\]/, '').trim();
+        const cleanText = fullResponse.replace(/\[ID:c[\w-]+\]/, '').trim();
         setMessages(prev => {
           const newMessages = [...prev];
           const lastIndex = newMessages.length - 1;
-          newMessages[lastIndex] = { 
-            ...newMessages[lastIndex], 
-            content: cleanText, 
+          newMessages[lastIndex] = {
+            ...newMessages[lastIndex],
+            content: cleanText,
             recommendedCourseId: courseId,
-            isStreaming: false 
+            isStreaming: false
           };
           return newMessages;
         });
@@ -159,13 +166,21 @@ const GuestChat: React.FC<Props> = ({ courses, onPurchase, onNavigate, lang }) =
           return newMessages;
         });
       }
-
     } catch (err) {
+      if ((err as { name?: string })?.name === 'AbortError') return;
       console.error(err);
-      setMessages(prev => [...prev, { 
-        role: 'assistant', 
-        content: lang === 'uk' ? 'Вибач, сталася помилка з\'єднання з сервером. Спробуй ще раз.' : 'Sorry, connection error. Please try again.' 
-      }]);
+      const fallback = lang === 'uk'
+        ? 'Вибач, сталася помилка з\'єднання з сервером. Спробуй ще раз.'
+        : 'Sorry, connection error. Please try again.';
+      setMessages(prev => {
+        const last = prev[prev.length - 1];
+        if (last?.role === 'assistant' && last.isStreaming) {
+          const updated = [...prev];
+          updated[updated.length - 1] = { role: 'assistant', content: fallback, isStreaming: false };
+          return updated;
+        }
+        return [...prev, { role: 'assistant', content: fallback }];
+      });
     } finally {
       setIsTyping(false);
     }

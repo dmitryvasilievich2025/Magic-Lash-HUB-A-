@@ -1,9 +1,8 @@
 
 import React, { useState, useRef, useEffect, useMemo } from 'react';
 import { Mic, MicOff, MessageCircle, Loader2, Zap, ArrowRight, GraduationCap, X, Video, ChevronLeft, ChevronRight, CheckCircle2, AlertTriangle, RefreshCw, Lock, PlayCircle, Sparkles, List, Film, HelpCircle, Star } from 'lucide-react';
-import { GoogleGenAI, Modality, LiveServerMessage } from '@google/genai';
 import { encodeBase64, decodeBase64, decodeAudioData } from '../services/gemini';
-import { Course, Language, Step } from '../types';
+import { Course, Language } from '../types';
 
 interface Props {
   activeCourse?: Course;
@@ -47,8 +46,10 @@ const LiveAssistant: React.FC<Props> = ({ activeCourse, studentName = 'Марі�
   
   const audioContextInRef = useRef<AudioContext | null>(null);
   const audioContextOutRef = useRef<AudioContext | null>(null);
-  const sessionPromiseRef = useRef<Promise<any> | null>(null);
+  const wsRef = useRef<WebSocket | null>(null);
+  const processorRef = useRef<ScriptProcessorNode | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
+  const isReadyRef = useRef<boolean>(false);
   const nextStartTimeRef = useRef<number>(0);
 
   const isExtension = activeCourse?.isExtensionCourse || false;
@@ -63,29 +64,62 @@ const LiveAssistant: React.FC<Props> = ({ activeCourse, studentName = 'Марі�
   }, [currentStepIndex]);
 
   const stopSession = () => {
-    if (streamRef.current) streamRef.current.getTracks().forEach(track => track.stop());
-    if (audioContextInRef.current && audioContextInRef.current.state !== 'closed') audioContextInRef.current.close();
-    if (audioContextOutRef.current && audioContextOutRef.current.state !== 'closed') audioContextOutRef.current.close();
+    isReadyRef.current = false;
+    nextStartTimeRef.current = 0;
+    if (processorRef.current) {
+      processorRef.current.onaudioprocess = null;
+      processorRef.current.disconnect();
+      processorRef.current = null;
+    }
+    if (wsRef.current) {
+      try {
+        wsRef.current.onopen = null;
+        wsRef.current.onmessage = null;
+        wsRef.current.onerror = null;
+        wsRef.current.onclose = null;
+        wsRef.current.close();
+      } catch {
+        // Ignore close error
+      }
+      wsRef.current = null;
+    }
+    if (streamRef.current) {
+      streamRef.current.getTracks().forEach(track => track.stop());
+      streamRef.current = null;
+    }
+    if (audioContextInRef.current && audioContextInRef.current.state !== 'closed') {
+      audioContextInRef.current.close().catch(() => {});
+      audioContextInRef.current = null;
+    }
+    if (audioContextOutRef.current && audioContextOutRef.current.state !== 'closed') {
+      audioContextOutRef.current.close().catch(() => {});
+      audioContextOutRef.current = null;
+    }
     setIsActive(false);
     setIsConnecting(false);
   };
 
+  useEffect(() => {
+    return () => {
+      stopSession();
+    };
+  }, []);
+
   const startSession = async () => {
     if (!currentStep) return;
+    stopSession();
     setIsConnecting(true);
-    setTranscript([]); 
+    setTranscript([]);
+
     try {
-      const ai = new GoogleGenAI({ apiKey: process.env.API_KEY });
       audioContextInRef.current = new AudioContext({ sampleRate: 16000 });
       audioContextOutRef.current = new AudioContext({ sampleRate: 24000 });
-      
+
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
       streamRef.current = stream;
 
-      const progress = Math.round(((currentStepIndex + 1) / flatSteps.length) * 100);
-      const lastQuizScore = quizHistory[currentStep.globalId - 1];
       const courseTitle = activeCourse?.title || '';
-      
+
       let courseExpertise = '';
       if (courseTitle.toLowerCase().includes('geometry')) {
         courseExpertise = `ЕКСПЕРТИЗА: Ти — гуру архітектури вій. ТЕРМІНОЛОГІЯ: "Fan geometry", "apex", "transition zones".`;
@@ -118,56 +152,99 @@ const LiveAssistant: React.FC<Props> = ({ activeCourse, studentName = 'Марі�
         2. Якщо тип 'interaction', суворо дотримуйся "ЛОГІКИ ВЗАЄМОДІЇ": використовуй вказаний тон, перевіряй вказані терміни та став вказані запитання.
       `;
 
-      const sessionPromise = ai.live.connect({
-        model: 'gemini-2.5-flash-native-audio-preview-12-2025',
-        config: {
-          responseModalities: [Modality.AUDIO],
-          systemInstruction: systemInstruction,
-          speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: 'Kore' } } },
-          outputAudioTranscription: {}
-        },
-        callbacks: {
-          onopen: () => {
-            setIsActive(true); setIsConnecting(false);
-            const source = audioContextInRef.current!.createMediaStreamSource(stream);
-            const processor = audioContextInRef.current!.createScriptProcessor(4096, 1, 1);
+      const wsProto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+      const ws = new WebSocket(`${wsProto}//${window.location.host}/api/gemini/live`);
+      wsRef.current = ws;
+
+      ws.onopen = () => {
+        ws.send(JSON.stringify({
+          type: 'start',
+          systemInstruction,
+          voiceName: 'Kore',
+        }));
+      };
+
+      ws.onmessage = async (event) => {
+        let msg: { type?: string; text?: string; data?: string; message?: string };
+        try {
+          msg = JSON.parse(event.data);
+        } catch {
+          return;
+        }
+
+        if (msg.type === 'ready') {
+          isReadyRef.current = true;
+          setIsActive(true);
+          setIsConnecting(false);
+
+          if (audioContextInRef.current && streamRef.current) {
+            const source = audioContextInRef.current.createMediaStreamSource(streamRef.current);
+            const processor = audioContextInRef.current.createScriptProcessor(4096, 1, 1);
+            processorRef.current = processor;
+
             processor.onaudioprocess = (e) => {
+              if (!isReadyRef.current || ws.readyState !== WebSocket.OPEN) return;
               const inputData = e.inputBuffer.getChannelData(0);
               const int16Data = new Int16Array(inputData.length);
-              for (let i = 0; i < inputData.length; i++) int16Data[i] = inputData[i] * 32768;
+              for (let i = 0; i < inputData.length; i++) {
+                const clamped = Math.max(-1, Math.min(1, inputData[i]));
+                int16Data[i] = clamped < 0 ? clamped * 32768 : clamped * 32767;
+              }
               const base64Data = encodeBase64(new Uint8Array(int16Data.buffer));
-              sessionPromiseRef.current?.then(session => session.sendRealtimeInput({ media: { data: base64Data, mimeType: 'audio/pcm;rate=16000' } }));
+              ws.send(JSON.stringify({ type: 'audio', data: base64Data }));
             };
+
             source.connect(processor);
-            processor.connect(audioContextInRef.current!.destination);
-          },
-          onmessage: async (message: LiveServerMessage) => {
-            if (message.serverContent?.outputTranscription) {
-              const text = message.serverContent.outputTranscription.text;
-              setTranscript(prev => {
-                const lastMsg = prev[prev.length - 1];
-                if (lastMsg && lastMsg.role === 'ARI') return [...prev.slice(0, -1), { ...lastMsg, text: lastMsg.text + text }];
-                return [...prev, { role: 'ARI', text }];
-              });
-            }
-            const audioBase64 = message.serverContent?.modelTurn?.parts?.[0]?.inlineData?.data;
-            if (audioBase64 && audioContextOutRef.current) {
-              const ctx = audioContextOutRef.current;
-              const audioBuffer = await decodeAudioData(decodeBase64(audioBase64), ctx);
-              const source = ctx.createBufferSource();
-              source.buffer = audioBuffer;
-              source.connect(ctx.destination);
-              nextStartTimeRef.current = Math.max(nextStartTimeRef.current, ctx.currentTime);
-              source.start(nextStartTimeRef.current);
-              nextStartTimeRef.current += audioBuffer.duration;
-            }
-          },
-          onclose: () => stopSession(),
-          onerror: () => stopSession()
+            processor.connect(audioContextInRef.current.destination);
+          }
+          return;
         }
-      });
-      sessionPromiseRef.current = sessionPromise;
-    } catch (err) { console.error(err); setIsConnecting(false); }
+
+        if (msg.type === 'transcript' && msg.text) {
+          const text = msg.text;
+          setTranscript(prev => {
+            const lastMsg = prev[prev.length - 1];
+            if (lastMsg && lastMsg.role === 'ARI') {
+              return [...prev.slice(0, -1), { ...lastMsg, text: lastMsg.text + text }];
+            }
+            return [...prev, { role: 'ARI', text }];
+          });
+          return;
+        }
+
+        if (msg.type === 'audio' && msg.data && audioContextOutRef.current) {
+          const ctx = audioContextOutRef.current;
+          const audioBuffer = await decodeAudioData(decodeBase64(msg.data), ctx, 24000, 1);
+          const source = ctx.createBufferSource();
+          source.buffer = audioBuffer;
+          source.connect(ctx.destination);
+          nextStartTimeRef.current = Math.max(nextStartTimeRef.current, ctx.currentTime);
+          source.start(nextStartTimeRef.current);
+          nextStartTimeRef.current += audioBuffer.duration;
+          return;
+        }
+
+        if (msg.type === 'interrupted') {
+          nextStartTimeRef.current = 0;
+          return;
+        }
+
+        if (msg.type === 'error') {
+          setTranscript(prev => [
+            ...prev,
+            { role: 'ARI', text: msg.message || 'Помилка голосового зʼєднання.' },
+          ]);
+          stopSession();
+        }
+      };
+
+      ws.onclose = () => stopSession();
+      ws.onerror = () => stopSession();
+    } catch (err) {
+      console.error(err);
+      setTranscript([{ role: 'ARI', text: 'Не вдалося запустити голосову сесію.' }]);
+      stopSession();
+    }
   };
 
   const handleNextStep = () => {
