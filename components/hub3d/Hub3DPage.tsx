@@ -3,7 +3,7 @@ import { Loader2, Send } from 'lucide-react';
 import { HubCanvas } from './HubCanvas';
 import { useHub3DStore } from '../../store/useHub3DStore';
 import { HUB_ZONES, HubUserRole } from '../../types/hub3d.types';
-import { askAriGemini, AriChatTurn } from '../../services/ari3d';
+import { askAriGemini, AriChatTurn } from '../../services/ariGemini';
 
 interface Hub3DPageProps {
   initialRole?: HubUserRole;

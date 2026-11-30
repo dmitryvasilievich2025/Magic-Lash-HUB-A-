@@ -32,6 +32,7 @@ import { subscribeToKnowledge } from './services/ragService';
 import { KnowledgeEntry } from './types/rag';
 
 const App: React.FC = () => {
+  console.log('[src/App] Render cycle start');
   const [language, setLanguage] = useState<Language>(() => {
     if (typeof window !== 'undefined') {
       const saved = localStorage.getItem('app_lang');

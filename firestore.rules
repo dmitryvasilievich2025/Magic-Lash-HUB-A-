@@ -2,7 +2,16 @@ rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
 
-    // ───────────── Ідентифікація ─────────────
+    // ───────────── Глобальний захист за замовчуванням ─────────────
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ───────────── Ідентифікація та валідація ─────────────
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
     function signedIn() { return request.auth != null; }
 
     // Анонімні користувачі = гості: ніяких прав на запис і на персональні дані.
@@ -30,6 +39,49 @@ service cloud.firestore {
     }
     function isAdmin() { return bootstrapAdmin() || hasRole('admin'); }
     function isStaff() { return isAdmin() || hasRole('specialist'); }
+
+    function isValidAiSettings(data) {
+      return data.keys().hasAll([
+        'accuracy', 'features', 'knowledge', 'gaps', 'limits', 'voice', 'updatedAt', 'updatedBy'
+      ])
+      && data.keys().hasOnly([
+        'accuracy', 'features', 'knowledge', 'gaps', 'limits', 'voice', 'updatedAt', 'updatedBy', 'updatedByEmail'
+      ])
+      && data.updatedBy == request.auth.uid
+      && data.updatedAt == request.time
+      && (!('updatedByEmail' in data) || (data.updatedByEmail is string && data.updatedByEmail.size() <= 256))
+      && data.accuracy is map
+      && data.accuracy.minScore is number && data.accuracy.minScore >= 0.3 && data.accuracy.minScore <= 0.85
+      && data.accuracy.strongScore is number && data.accuracy.strongScore >= 0.4 && data.accuracy.strongScore <= 0.95
+      && data.accuracy.generalKnowledgePct is number && data.accuracy.generalKnowledgePct >= 0 && data.accuracy.generalKnowledgePct <= 30
+      && data.accuracy.targetGroundedPct is number && data.accuracy.targetGroundedPct >= 50 && data.accuracy.targetGroundedPct <= 100
+      && data.accuracy.freedom is number && data.accuracy.freedom >= 0 && data.accuracy.freedom <= 0.5
+      && data.accuracy.maxChunks is number && data.accuracy.maxChunks >= 3 && data.accuracy.maxChunks <= 10
+      && data.accuracy.safetyWords is list && data.accuracy.safetyWords.size() <= 100
+      && data.features is map
+      && data.features.maxImportMb is number && data.features.maxImportMb >= 10 && data.features.maxImportMb <= 200
+      && data.knowledge is map
+      && data.knowledge.questionLog is map
+      && data.knowledge.questionLog.retentionDays is number
+      && data.knowledge.questionLog.retentionDays >= 7 && data.knowledge.questionLog.retentionDays <= 90
+      && data.gaps is map
+      && data.gaps.reminderDays is number && data.gaps.reminderDays >= 1 && data.gaps.reminderDays <= 30
+      && data.limits is map
+      && data.limits.aiPaused is bool
+      && data.voice is map
+      && data.voice.greetingUk is string && data.voice.greetingUk.size() <= 1000
+      && data.voice.guestStyle is string && data.voice.guestStyle.size() <= 1000;
+    }
+
+    function isValidAiSettingsHistory(data) {
+      return data.keys().hasAll(['timestamp', 'actorUid', 'summary', 'snapshot'])
+        && data.keys().hasOnly(['timestamp', 'actorUid', 'actorEmail', 'summary', 'snapshot'])
+        && data.actorUid == request.auth.uid
+        && (!('actorEmail' in data) || (data.actorEmail is string && data.actorEmail.size() <= 256))
+        && data.timestamp is string && data.timestamp.size() <= 64
+        && data.summary is string && data.summary.size() <= 300
+        && data.snapshot is map;
+    }
 
     // ───────────── Користувачі ─────────────
     // Роль змінює лише адмін. Користувач не може підняти собі права.
@@ -106,10 +158,37 @@ service cloud.firestore {
       allow read, write: if isStaff();
     }
 
-    // ───────────── Скіли та журнал ARI ─────────────
+    // Питання без відповіді (черга для викладача): пише лише сервер.
+    // Персонал бачить усе, студент — лише питання, які ставив сам.
+    match /kbGaps/{gapId} {
+      allow read: if isStaff() || (realUser() && request.auth.uid in resource.data.get('askers', []));
+      allow write: if false;
+    }
+
+    // Статистика відповідей ARI (скільки з бази, скільки без даних): лише персонал
+    match /kbStats/{dayId} {
+      allow read: if isStaff();
+      allow write: if false;
+    }
+
+    // ───────────── Скіли, Налаштування ARI та журнал ─────────────
     match /skills/{skillId} {
       allow read: if isStaff();
       allow write: if isAdmin();
+    }
+
+    match /aiSettings/{settingId} {
+      allow get: if isAdmin() && isValidId(settingId);
+      allow list: if isAdmin();
+      allow create, update: if isAdmin() && isValidId(settingId) && isValidAiSettings(request.resource.data);
+      allow delete: if false;
+
+      match /history/{entryId} {
+        allow get: if isAdmin() && isValidId(settingId) && isValidId(entryId);
+        allow list: if isAdmin() && isValidId(settingId);
+        allow create: if isAdmin() && isValidId(settingId) && isValidId(entryId) && isValidAiSettingsHistory(request.resource.data);
+        allow update, delete: if false;
+      }
     }
 
     match /auditLog/{entryId} {
@@ -117,7 +196,5 @@ service cloud.firestore {
       allow read: if isAdmin();
       allow update, delete: if false;
     }
-
-    // Все інше заборонено.
   }
 }

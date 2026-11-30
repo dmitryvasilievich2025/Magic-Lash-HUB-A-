@@ -27,6 +27,8 @@ export const ACTION_META: Record<string, { label: string; risk: SkillRisk }> = {
   ADD_PAYMENT: { label: 'Записати оплату', risk: 'write' },
   RECORD_PAYMENT: { label: 'Записати оплату', risk: 'write' },
   ADD_KNOWLEDGE: { label: 'Додати статтю в базу знань', risk: 'write' },
+  REMEMBER: { label: 'Запам’ятати в базі знань ARI', risk: 'write' },
+  ANSWER_GAP: { label: 'Відповісти на питання студента', risk: 'write' },
   EDIT_KNOWLEDGE: { label: 'Змінити статтю', risk: 'write' },
   DELETE_KNOWLEDGE: { label: 'Видалити статтю', risk: 'destructive' },
 };
@@ -39,7 +41,7 @@ export const getActionRisk = (action: string): SkillRisk => ACTION_META[action]?
 // Політика ролей (клієнтська; справжній захист — правила Firestore).
 const ROLE_POLICY: Record<UserRole, '*' | string[]> = {
   admin: '*',
-  specialist: ['NAVIGATE', 'ADD_KNOWLEDGE', 'EDIT_KNOWLEDGE'],
+  specialist: ['NAVIGATE', 'ADD_KNOWLEDGE', 'EDIT_KNOWLEDGE', 'REMEMBER', 'ANSWER_GAP'],
   student: ['NAVIGATE'],
   guest: ['NAVIGATE'],
 };
@@ -171,6 +173,45 @@ export const DEFAULT_SKILLS: Skill[] = [
     ].join('\n'),
   },
   {
+    id: 'teach_ari',
+    title: 'Навчання ARI («запам’ятай»)',
+    description: 'Викладач диктує факт, ARI записує його в базу знань після підтвердження.',
+    roles: ['admin', 'specialist'],
+    trigger: 'voice',
+    reads: ['knowledgeBase'],
+    actions: ['NAVIGATE', 'REMEMBER'],
+    risk: 'write',
+    enabled: true,
+    builtIn: true,
+    instructions: [
+      'Мета: щоб ARI надалі відповідала студентам саме цим знанням.',
+      '1. Тригери: «запам\'ятай», «запомни», «додай в базу», «hatırla». Бери зміст ДОСЛІВНО як сказав викладач: числа, часи, склади та назви не змінюй і не «покращуй».',
+      '2. Якщо факт неоднозначний або неповний (немає умов, одиниць, винятків) — став одне уточнююче питання.',
+      '3. Дія: REMEMBER з title (коротка назва), content (повний текст факту), category (одна з: company, services, products, techniques, brands, faq, prices; для внутрішнього — clients, students, finance, employees) і visibility (public — бачать усі, students — лише студенти, staff — лише персонал). Не знаєш — не став visibility, діятиме значення за категорією.',
+      '4. Дія виконується лише після підтвердження викладача на екрані. Після виконання підтвердь, що запам\'ятала, і назви категорію та видимість.',
+      '5. Не запам\'ятовуй те, що суперечить уже наявним даним, без попередження: спитай, чи замінити старе знання.',
+    ].join('\n'),
+  },
+  {
+    id: 'answer_gaps',
+    title: 'Питання студентів без відповіді',
+    description: 'Показує питання, на які ARI не знайшла відповідь у базі, і записує відповідь викладача.',
+    roles: ['admin', 'specialist'],
+    trigger: 'voice',
+    reads: ['kbGaps'],
+    actions: ['NAVIGATE', 'ANSWER_GAP'],
+    risk: 'write',
+    enabled: true,
+    builtIn: true,
+    instructions: [
+      'Мета: закрити прогалини в базі знань.',
+      '1. Бери питання з блоку SKILL DATA (OPEN QUESTIONS): спочатку ті, що ставили найчастіше (asks).',
+      '2. Озвучуй по одному: питання і скільки разів його ставили. Не пропонуй свою відповідь як факт.',
+      '3. Коли викладач відповідає — ANSWER_GAP з gapId і answer ДОСЛІВНО за викладачем. Дія виконається після підтвердження; відповідь стане знанням ARI і побачить студент, який питав.',
+      '4. Якщо викладач каже «пропусти» — переходь до наступного, нічого не змінюючи.',
+    ].join('\n'),
+  },
+  {
     id: 'lesson_prep',
     title: 'Підготовка до практики',
     description: 'Тези, матеріали та питання для перевірки під тему заняття.',
@@ -259,7 +300,7 @@ export const buildSkillsPrompt = (skills: Skill[], role: UserRole): string => {
       \`\`\`json
       {"action":"<ACTION>","skill":"<skill id>","payload":{...}}
       \`\`\`
-      Available tabs for NAVIGATE: "showcase", "hub-3d", "specialist-dashboard", "courses-admin", "ai-lab", "finance", "skills", "access", "live-assistant".
+      Available tabs for NAVIGATE: "showcase", "hub-3d", "specialist-dashboard", "courses-admin", "knowledge-base", "gaps", "ai-lab", "finance", "skills", "access", "live-assistant".
       Any action that changes data is NOT executed immediately: the user must confirm it on screen. Never say that the change is already made — say that you have prepared it and ask the user to confirm.
 
 ${blocks}
@@ -269,7 +310,8 @@ ${blocks}
 const money = (n: number) => `${Math.round(n * 100) / 100}`;
 
 export const buildSkillContext = (
-  role: UserRole, invoices: Invoice[], students: Student[], courses: Course[]
+  role: UserRole, invoices: Invoice[], students: Student[], courses: Course[],
+  gaps: { id: string; question: string; asks: number }[] = []
 ): string => {
   if (role !== 'admin' && role !== 'specialist') return '';
   const now = new Date();
@@ -311,6 +353,10 @@ export const buildSkillContext = (
     lines.push(`${s.id} | ${s.name} | ${s.status} | ${reasons} | ${s.messenger || s.phone || s.email || '-'}`);
   });
   lines.push(`Programs: ${courses.length}.`);
+  if (gaps.length > 0) {
+    lines.push('OPEN QUESTIONS from students without an answer in the knowledge base (id | asks | question):');
+    [...gaps].sort((a, b) => b.asks - a.asks).slice(0, 10).forEach(g => lines.push(`${g.id} | ${g.asks} | ${g.question.slice(0, 160)}`));
+  }
   return lines.map(l => '      ' + l).join('\n');
 };
 

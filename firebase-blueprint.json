@@ -1,0 +1,93 @@
+{
+  "entities": {
+    "AriSettings": {
+      "title": "AriSettings",
+      "description": "Real-time configuration for ARI accuracy, capabilities, knowledge visibility, question queue, quotas, and voice style.",
+      "type": "object",
+      "properties": {
+        "accuracy": {
+          "type": "object",
+          "description": "Search strictness, confidence threshold, general knowledge allowance, grounding target, freedom, chunk limit, number verification, and safety keywords."
+        },
+        "features": {
+          "type": "object",
+          "description": "Feature toggles for KB answers, gap escalation, remember command, voice tools, photo analysis, guest chat, and material import."
+        },
+        "knowledge": {
+          "type": "object",
+          "description": "Visibility matrix by category group, teacher moderation settings, conflict warnings, and question log retention."
+        },
+        "gaps": {
+          "type": "object",
+          "description": "Reminder intervals, routing preferences, and notification channels."
+        },
+        "limits": {
+          "type": "object",
+          "description": "Emergency AI pause switch and daily role/guest quotas."
+        },
+        "voice": {
+          "type": "object",
+          "description": "Live voice name, default language, tone, greeting, guest style, and fallback messages."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the last update."
+        },
+        "updatedBy": {
+          "type": "string",
+          "maxLength": 128,
+          "description": "UID of the admin user who saved the settings."
+        },
+        "updatedByEmail": {
+          "type": "string",
+          "maxLength": 256,
+          "description": "Email of the admin user who saved the settings."
+        }
+      },
+      "required": ["accuracy", "features", "knowledge", "gaps", "limits", "voice", "updatedAt", "updatedBy"]
+    },
+    "AriSettingsHistory": {
+      "title": "AriSettingsHistory",
+      "description": "Versioned snapshot of AriSettings for audit and one-click rollback.",
+      "type": "object",
+      "properties": {
+        "timestamp": {
+          "type": "string",
+          "format": "date-time",
+          "description": "ISO timestamp of the change."
+        },
+        "actorUid": {
+          "type": "string",
+          "maxLength": 128,
+          "description": "UID of the admin who made the change."
+        },
+        "actorEmail": {
+          "type": "string",
+          "maxLength": 256,
+          "description": "Email of the admin who made the change."
+        },
+        "summary": {
+          "type": "string",
+          "maxLength": 300,
+          "description": "Human-readable diff summary."
+        },
+        "snapshot": {
+          "type": "object",
+          "description": "Complete AriSettings snapshot."
+        }
+      },
+      "required": ["timestamp", "actorUid", "summary", "snapshot"]
+    }
+  },
+  "firestore": {
+    "/aiSettings/{settingId}": {
+      "schema": { "$ref": "#/entities/AriSettings" },
+      "description": "Live ARI settings documents (e.g. 'ari'). Readable and writable only by verified admins."
+    },
+    "/aiSettings/{settingId}/history/{entryId}": {
+      "schema": { "$ref": "#/entities/AriSettingsHistory" },
+      "description": "Immutable history snapshots of ARI settings edits."
+    }
+  }
+}

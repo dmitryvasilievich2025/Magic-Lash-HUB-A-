@@ -5,7 +5,7 @@ import {
 import { Course, Invoice, Language, Student, TabType, UserRole } from '../../types';
 import { HUB_ZONES, HUB_ZONE_ORDER, HubUserRole, HubZoneId, mapAppRoleToHubRole } from '../../types/hub3d.types';
 import { useHub3DStore } from '../../store/useHub3DStore';
-import { askAriGemini, AriChatTurn } from '../../services/ari3d';
+import { askAriGemini, AriChatTurn } from '../../services/ariGemini';
 import { HubCanvas } from './HubCanvas';
 
 interface Props {

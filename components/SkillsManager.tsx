@@ -1,11 +1,12 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Zap, Plus, X, Save, RotateCcw, ShieldCheck, Eye, PencilLine, Trash2, History, AlertTriangle, Cpu } from 'lucide-react';
+import { Zap, Plus, X, Save, RotateCcw, ShieldCheck, Eye, PencilLine, Trash2, History, AlertTriangle, Cpu, SlidersHorizontal } from 'lucide-react';
 import { AuditLogEntry, Language, Skill, SkillRisk, SkillRole } from '../types';
 import {
   ACTION_META, ALL_ACTIONS, DEFAULT_SKILLS, resetOrDeleteSkill, saveSkill,
   subscribeToAuditLog, subscribeToSkills,
 } from '../services/skills';
 import { isWebMCPSupported, WEBMCP_TOOL_NAMES } from '../services/webmcp';
+import AISettings from './AISettings';
 
 interface Props { lang: Language; }
 
@@ -29,6 +30,7 @@ const computeRisk = (actions: string[]): SkillRisk => {
 };
 
 const SkillsManager: React.FC<Props> = ({ lang }) => {
+  const [topTab, setTopTab] = useState<'skills' | 'settings'>('skills');
   const [skills, setSkills] = useState<Skill[]>(DEFAULT_SKILLS);
   const [log, setLog] = useState<AuditLogEntry[]>([]);
   const [editing, setEditing] = useState<Skill | null>(null);
@@ -235,25 +237,77 @@ const SkillsManager: React.FC<Props> = ({ lang }) => {
 
   return (
     <div className="flex-1 overflow-y-auto custom-scrollbar bg-[#0A0C10] text-left">
-      <div className="max-w-6xl mx-auto p-6 md:p-10 space-y-10 pb-24 animate-in fade-in duration-500">
-        <div className="flex flex-wrap items-end justify-between gap-6 border-b border-[#1F232B] pb-8">
-          <div className="space-y-2 max-w-2xl">
-            <div className="inline-flex items-center gap-2 text-xs font-bold uppercase tracking-widest text-purple-400">
-              <Zap size={14} />
-              <span>{t.eyebrow}</span>
+      <div className="max-w-6xl mx-auto p-6 md:p-10 space-y-8 pb-24 animate-in fade-in duration-500">
+        <div className="space-y-6 border-b border-[#1F232B] pb-7">
+          <div className="flex flex-wrap items-start justify-between gap-6">
+            <div className="space-y-2 max-w-2xl">
+              <div className="inline-flex items-center gap-2 text-xs font-bold uppercase tracking-widest text-purple-400">
+                <Zap size={14} />
+                <span>{lang === 'en' ? 'ARI Skills & Settings' : 'Скіли та налаштування ARI'}</span>
+              </div>
+              <h1 className="text-3xl md:text-4xl font-black text-white tracking-tight text-balance">
+                {topTab === 'settings'
+                  ? (lang === 'en' ? 'ARI Settings' : 'Налаштування ARI')
+                  : t.title}
+              </h1>
+              <p className="text-sm text-gray-400 leading-relaxed">
+                {topTab === 'settings'
+                  ? (lang === 'en'
+                      ? 'Configure how ARI searches the knowledge base, answers safely, and manages quotas without redeploying.'
+                      : 'Як ARI шукає в базі знань, наскільки суворо дотримується джерел, хто навчає й де зберігається журнал питань.')
+                  : t.subtitle}
+              </p>
             </div>
-            <h1 className="text-3xl md:text-4xl font-black text-white tracking-tight text-balance">{t.title}</h1>
-            <p className="text-sm text-gray-400 leading-relaxed">{t.subtitle}</p>
+
+            <div className="flex items-center gap-3">
+              <span className="px-3.5 py-1.5 rounded-full border border-amber-500/40 bg-amber-500/10 text-amber-300 text-[10px] font-black uppercase tracking-widest whitespace-nowrap">
+                {lang === 'en' ? 'Admin only' : 'Лише адмін'}
+              </span>
+              {topTab === 'skills' && (
+                <button
+                  type="button"
+                  onClick={() => { setError(''); setConfirmDeleteId(null); setEditing(emptySkill()); }}
+                  className="flex items-center gap-2 px-5 py-3 rounded-2xl bg-purple-600 hover:bg-purple-500 text-white text-xs font-bold uppercase tracking-wider shadow-lg transition-colors whitespace-nowrap shrink-0"
+                >
+                  <Plus size={16} />
+                  <span>{t.newSkill}</span>
+                </button>
+              )}
+            </div>
           </div>
-          <button
-            type="button"
-            onClick={() => { setError(''); setConfirmDeleteId(null); setEditing(emptySkill()); }}
-            className="flex items-center gap-2 px-5 py-3 rounded-2xl bg-purple-600 hover:bg-purple-500 text-white text-xs font-bold uppercase tracking-wider shadow-lg transition-colors whitespace-nowrap shrink-0"
-          >
-            <Plus size={16} />
-            <span>{t.newSkill}</span>
-          </button>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setTopTab('skills')}
+              className={`flex items-center gap-2 px-5 py-2.5 rounded-full text-xs font-black uppercase tracking-wider transition-colors ${
+                topTab === 'skills'
+                  ? 'bg-purple-600 text-white shadow-lg shadow-purple-600/25'
+                  : 'bg-[#12141C] border border-[#1F232B] text-gray-400 hover:text-white'
+              }`}
+            >
+              <Zap size={13} />
+              <span>{lang === 'en' ? 'Skills' : 'Скіли'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setTopTab('settings')}
+              className={`flex items-center gap-2 px-5 py-2.5 rounded-full text-xs font-black uppercase tracking-wider transition-colors ${
+                topTab === 'settings'
+                  ? 'bg-purple-600 text-white shadow-lg shadow-purple-600/25'
+                  : 'bg-[#12141C] border border-[#1F232B] text-gray-400 hover:text-white'
+              }`}
+            >
+              <SlidersHorizontal size={13} />
+              <span>{lang === 'en' ? 'ARI Settings' : 'Налаштування ARI'}</span>
+            </button>
+          </div>
         </div>
+
+        {topTab === 'settings' ? (
+          <AISettings lang={lang} />
+        ) : (
+          <>
 
         {error && !editing && (
           <div className="p-4 rounded-2xl bg-red-500/10 border border-red-500/20 text-red-300 text-xs flex items-center gap-3">
@@ -338,6 +392,8 @@ const SkillsManager: React.FC<Props> = ({ lang }) => {
             )}
           </div>
         </section>
+          </>
+        )}
       </div>
 
       {editing && (

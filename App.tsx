@@ -4,7 +4,7 @@ import {
   BookOpen, DollarSign, Layout, Sparkles, Mic, 
   ShoppingBag, UserCircle, LogOut, KeyRound, WifiOff, Box,
   Shield, Users, User, UserPlus, LayoutDashboard, LogIn, Loader2,
-  Globe, Check, Zap, X, Eye
+  Globe, Check, Zap, X, Eye, RotateCcw, Database
 } from 'lucide-react';
 import { collection, onSnapshot, query, where } from 'firebase/firestore';
 import { TabType, Course, UserRole, Invoice, Language, Student, Skill } from './types';
@@ -18,10 +18,12 @@ import GuestChat from './components/GuestChat';
 import SpecialistDashboard from './components/SpecialistDashboard';
 import SkillsManager from './components/SkillsManager';
 import AccessManager from './components/AccessManager';
+import KnowledgeBase, { KnowledgeSubTab } from './components/knowledge/KnowledgeBase';
 import Hub3DView from './components/hub3d/Hub3DView';
 import PWAInstallButton from './components/PWAInstallButton';
 import { useOnlineStatus } from './hooks/useOnlineStatus';
 import { DEFAULT_SKILLS, subscribeToSkills } from './services/skills';
+import { subscribeToGaps } from './services/knowledge';
 import { syncWebMCPTools } from './services/webmcp';
 import { mapAppRoleToHubRole } from './types/hub3d.types';
 import { useHub3DStore } from './store/useHub3DStore';
@@ -65,6 +67,8 @@ const App: React.FC = () => {
   const [skills, setSkills] = useState<Skill[]>(DEFAULT_SKILLS);
   const [isLoadingCourses, setIsLoadingCourses] = useState(true);
   const [activeCourseId, setActiveCourseId] = useState<string | null>(null);
+  const [kbInitialTab, setKbInitialTab] = useState<KnowledgeSubTab>('entries');
+  const [openGapsCount, setOpenGapsCount] = useState(0);
   const lastNon3DTabRef = useRef<TabType>('showcase');
   const setHub3DRole = useHub3DStore((state) => state.setRole);
 
@@ -158,15 +162,30 @@ const App: React.FC = () => {
     if (!user || (role !== 'admin' && role !== 'specialist')) {
       setStudents([]);
       setSkills(DEFAULT_SKILLS);
+      setOpenGapsCount(0);
       return;
     }
     const unsubStudents = subscribeToStudents(setStudents);
     const unsubSkills = subscribeToSkills(setSkills);
+    const unsubGaps = subscribeToGaps('open', (items) => setOpenGapsCount(items.length));
     return () => {
       unsubStudents();
       unsubSkills();
+      unsubGaps();
     };
   }, [user, role]);
+
+  const handleNavigate = (tab: TabType) => {
+    if (tab === 'gaps') {
+      setKbInitialTab('gaps');
+      setActiveTab('knowledge-base');
+      return;
+    }
+    if (tab === 'knowledge-base') {
+      setKbInitialTab('entries');
+    }
+    setActiveTab(tab);
+  };
 
   useEffect(() => {
     return syncWebMCPTools({
@@ -174,7 +193,7 @@ const App: React.FC = () => {
       lang: language,
       courses,
       skills,
-      onNavigate: setActiveTab,
+      onNavigate: handleNavigate,
       onSetActiveCourse: setActiveCourseId,
     });
   }, [role, language, courses, skills]);
@@ -219,6 +238,8 @@ const App: React.FC = () => {
         specialistHub: 'HUB Управління',
         aiCoach: 'ARI Коуч',
         content: 'Контент',
+        knowledgeBase: 'База Знань',
+        gaps: 'Питання ARI',
         aiLab: 'AI Lab',
         skills: 'Скіли ARI',
         access: 'Доступ',
@@ -235,6 +256,8 @@ const App: React.FC = () => {
         specialistHub: 'HUB Control',
         aiCoach: 'ARI Coach',
         content: 'Content',
+        knowledgeBase: 'Knowledge Base',
+        gaps: 'ARI Questions',
         aiLab: 'AI Lab',
         skills: 'ARI Skills',
         access: 'Access',
@@ -256,6 +279,7 @@ const App: React.FC = () => {
       { id: 'my-courses', icon: UserCircle, label: t.myDashboard, roles: ['student'] },
       { id: 'live-assistant', icon: Mic, label: t.aiCoach, roles: ['student', 'admin', 'specialist'] },
       { id: 'courses-admin', icon: BookOpen, label: t.content, roles: ['admin', 'specialist'] },
+      { id: 'knowledge-base', icon: Database, label: t.knowledgeBase, badge: openGapsCount, roles: ['admin', 'specialist'] },
       { id: 'ai-lab', icon: Sparkles, label: t.aiLab, roles: ['admin'] },
       { id: 'skills', icon: Zap, label: t.skills, roles: ['admin'] },
       { id: 'access', icon: KeyRound, label: t.access, roles: ['admin'] },
@@ -263,6 +287,12 @@ const App: React.FC = () => {
     ];
     return allItems.filter(item => item.roles.includes(role));
   }, [role, t]);
+
+  useEffect(() => {
+    if (!sidebarItems.some((item) => item.id === activeTab)) {
+      setActiveTab('showcase');
+    }
+  }, [activeTab, sidebarItems]);
 
   const roleMeta = {
     guest: { icon: UserPlus, label: t.roles?.guest || 'Guest', color: 'text-gray-400' },
@@ -295,6 +325,34 @@ const App: React.FC = () => {
     setIsLoggingIn(true);
     try { await loginAnonymously(); } catch (e: any) { setLoginError({title: "Guest Error", message: e.message}); }
     finally { setIsLoggingIn(false); }
+  };
+
+  const handleEmergencyReset = async () => {
+    try {
+      localStorage.clear();
+      sessionStorage.clear();
+    } catch {
+      // Ignore storage errors in restricted contexts
+    }
+    try {
+      await logout();
+    } catch {
+      // Ignore signOut errors if already signed out
+    }
+    setUser(null);
+    setUserProfile(null);
+    setRealRole('guest');
+    setRole('guest');
+    setHub3DRole('guest');
+    setActiveCourseId(null);
+    setLoginError(null);
+    setAuthForm({ email: '', password: '', name: '' });
+    lastNon3DTabRef.current = 'showcase';
+    setActiveTab('showcase');
+    if (typeof window !== 'undefined' && window.location.pathname.replace(/\/+$/, '') === '/hub-3d') {
+      window.history.pushState({}, '', '/');
+    }
+    setShowPreLoginModal(false);
   };
 
   const handleCreateInitialCourse = async () => {
@@ -339,7 +397,7 @@ const App: React.FC = () => {
           {sidebarItems.map((item) => (
             <button 
               key={item.id} 
-              onClick={() => setActiveTab(item.id as TabType)} 
+              onClick={() => handleNavigate(item.id as TabType)} 
               className={`w-full flex items-center gap-3.5 px-3.5 py-3 rounded-xl transition-all relative group focus:outline-none focus:ring-2 focus:ring-purple-500/50 ${activeTab === item.id ? 'bg-gradient-to-r from-purple-600 to-indigo-600 text-white shadow-lg' : 'hover:bg-[#1F232B] text-gray-400'}`}
               role="menuitem"
               aria-label={item.label}
@@ -347,12 +405,26 @@ const App: React.FC = () => {
             >
               <item.icon size={20} className="shrink-0" />
               {isSidebarOpen ? (
-                <span className="text-[11px] font-black uppercase tracking-[0.14em] truncate animate-in fade-in slide-in-from-left-1">{item.label}</span>
-              ) : (
-                <div className="absolute left-full ml-4 px-3 py-2 bg-[#1F232B] text-white text-[10px] font-black uppercase tracking-widest rounded-xl opacity-0 translate-x-2 pointer-events-none group-hover:opacity-100 group-hover:translate-x-0 transition-all z-50 shadow-2xl whitespace-nowrap backdrop-blur-md border border-white/5">
-                   {item.label}
-                   <div className="absolute top-1/2 -left-1 -translate-y-1/2 w-2 h-2 bg-[#1F232B] rotate-45 border-l border-b border-white/5" />
+                <div className="flex items-center justify-between gap-2 flex-1 min-w-0 animate-in fade-in slide-in-from-left-1">
+                  <span className="text-[11px] font-black uppercase tracking-[0.14em] truncate">{item.label}</span>
+                  {typeof (item as any).badge === 'number' && (item as any).badge > 0 && (
+                    <span className={`px-2 py-0.5 rounded-full text-[10px] font-black tabular-nums leading-none shrink-0 ${activeTab === item.id ? 'bg-white text-purple-700' : 'bg-amber-500 text-black'}`}>
+                      {(item as any).badge}
+                    </span>
+                  )}
                 </div>
+              ) : (
+                <>
+                  {typeof (item as any).badge === 'number' && (item as any).badge > 0 && (
+                    <span className="absolute top-1.5 right-1.5 min-w-[16px] h-4 px-1 rounded-full bg-amber-500 text-black text-[9px] font-black flex items-center justify-center tabular-nums">
+                      {(item as any).badge}
+                    </span>
+                  )}
+                  <div className="absolute left-full ml-4 px-3 py-2 bg-[#1F232B] text-white text-[10px] font-black uppercase tracking-widest rounded-xl opacity-0 translate-x-2 pointer-events-none group-hover:opacity-100 group-hover:translate-x-0 transition-all z-50 shadow-2xl whitespace-nowrap backdrop-blur-md border border-white/5">
+                     {item.label}
+                     <div className="absolute top-1/2 -left-1 -translate-y-1/2 w-2 h-2 bg-[#1F232B] rotate-45 border-l border-b border-white/5" />
+                  </div>
+                </>
               )}
             </button>
           ))}
@@ -419,7 +491,7 @@ const App: React.FC = () => {
 
         {showPreLoginModal && (
           <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/90 backdrop-blur-md animate-in fade-in p-6" role="dialog" aria-modal="true">
-            <div className="bg-[#12141C] border border-[#1F232B] max-w-lg w-full rounded-[2.5rem] p-10 shadow-2xl relative animate-in zoom-in-95 flex flex-col">
+            <div className="bg-[#12141C] border border-[#1F232B] max-w-lg w-full max-h-[90dvh] overflow-y-auto custom-scrollbar rounded-[2.5rem] p-10 shadow-2xl relative animate-in zoom-in-95 flex flex-col">
               <button onClick={() => { setShowPreLoginModal(false); setLoginError(null); }} className="absolute top-6 right-6 p-2 bg-[#0A0C10] rounded-full text-gray-500 hover:text-white transition-colors focus:outline-none focus:ring-2 focus:ring-white/20">
                 <X size={20} />
               </button>
@@ -470,6 +542,18 @@ const App: React.FC = () => {
               </div>
 
               {loginError && <p role="alert" className="mt-4 text-xs text-red-400 font-bold text-center">{loginError.message}</p>}
+
+              <div className="mt-5 pt-4 border-t border-[#1F232B]">
+                <button
+                  type="button"
+                  onClick={handleEmergencyReset}
+                  className="w-full py-3 px-4 rounded-2xl bg-red-500/10 hover:bg-red-500/20 border border-red-500/25 text-red-300 hover:text-red-200 text-[11px] font-bold uppercase tracking-wider flex items-center justify-center gap-2 transition-colors focus:outline-none focus:ring-2 focus:ring-red-500/30"
+                  title={language === 'uk' ? 'Очистити localStorage та скинути роль на guest' : 'Clear localStorage and reset role to guest'}
+                >
+                  <RotateCcw size={14} />
+                  <span>{language === 'uk' ? 'Екстрене скидання (Emergency Reset)' : 'Emergency Reset'}</span>
+                </button>
+              </div>
             </div>
           </div>
         )}
@@ -484,11 +568,11 @@ const App: React.FC = () => {
               courses={courses}
               students={students}
               invoices={invoices}
-              onNavigate={setActiveTab}
+              onNavigate={handleNavigate}
               onExit3D={() => setActiveTab(lastNon3DTabRef.current || 'showcase')}
             />
           )}
-          {activeTab === 'specialist-dashboard' && (role === 'admin' || role === 'specialist') && <SpecialistDashboard lang={language} courses={courses} invoices={invoices} isLoading={isLoadingCourses} onNavigate={setActiveTab} onSetActiveCourse={setActiveCourseId} onAddInvoice={saveInvoiceToDB} />}
+          {activeTab === 'specialist-dashboard' && (role === 'admin' || role === 'specialist') && <SpecialistDashboard lang={language} courses={courses} invoices={invoices} isLoading={isLoadingCourses} onNavigate={handleNavigate} onSetActiveCourse={setActiveCourseId} onAddInvoice={saveInvoiceToDB} />}
           {activeTab === 'my-courses' && role === 'student' && <StudentDashboard lang={language} activeCourse={activeCourse} courses={courses} invoices={invoices} onSetActiveCourse={setActiveCourseId} />}
           {activeTab === 'courses-admin' && (role === 'admin' || role === 'specialist') && (
             isLoadingCourses ? <div className="flex-1 flex flex-col items-center justify-center"><Loader2 className="animate-spin text-purple-500" size={40} /><p className="mt-4 text-[10px] font-black uppercase text-gray-500 tracking-widest">Синхронізація контенту...</p></div> :
@@ -500,11 +584,12 @@ const App: React.FC = () => {
             </div>
           )}
           {activeTab === 'finance' && role !== 'guest' && <FinanceHub lang={language} invoices={invoices} setInvoices={() => {}} userRole={role} studentName={user?.displayName} />}
+          {activeTab === 'knowledge-base' && (role === 'admin' || role === 'specialist') && <KnowledgeBase lang={language} role={role} initialTab={kbInitialTab} />}
           {activeTab === 'ai-lab' && role === 'admin' && <AILab lang={language} />}
           {activeTab === 'skills' && role === 'admin' && <SkillsManager lang={language} />}
           {activeTab === 'access' && role === 'admin' && <AccessManager lang={language} />}
           {activeTab === 'live-assistant' && role !== 'guest' && <LiveAssistant lang={language} activeCourse={activeCourse} studentName={user?.displayName} />}
-          {activeTab === 'guest-chat' && <GuestChat lang={language} courses={courses} onPurchase={saveInvoiceToDB} onNavigate={setActiveTab} />}
+          {activeTab === 'guest-chat' && <GuestChat lang={language} courses={courses} onPurchase={saveInvoiceToDB} onNavigate={handleNavigate} />}
         </div>
         
         {/* Global AI Intelligence Widget */}
@@ -515,7 +600,7 @@ const App: React.FC = () => {
           activeTab={activeTab}
           invoices={invoices}
           students={students}
-          onNavigate={setActiveTab} 
+          onNavigate={handleNavigate} 
           onSetActiveCourse={setActiveCourseId} 
         />
       </main>

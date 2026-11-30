@@ -239,3 +239,28 @@ export const generateEducationalVideo = async (prompt: string, imageBase64?: str
 
   return await res.blob();
 };
+
+/**
+ * Пропозиція тегів для статті бази знань через серверний проксі
+ */
+export const suggestTags = async (content: string): Promise<string[]> => {
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  try {
+    const { auth } = await import('./firebase');
+    const token = await auth.currentUser?.getIdToken();
+    if (token) headers.Authorization = `Bearer ${token}`;
+  } catch {
+    // ignore
+  }
+  const res = await fetch('/api/gemini/suggest-tags', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ content }),
+  });
+  if (!res.ok) {
+    throw new Error(await parseErrorResponse(res, 'Не вдалося згенерувати теги'));
+  }
+  const data = await res.json();
+  return Array.isArray(data?.tags) ? data.tags : [];
+};
+

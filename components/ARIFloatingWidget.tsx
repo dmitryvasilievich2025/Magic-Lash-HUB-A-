@@ -27,6 +27,7 @@ import {
   updateInvoiceInDB,
   deleteInvoiceFromDB,
 } from '../services/firebase';
+import { answerGap, rememberFact, subscribeToGaps, KbGap } from '../services/knowledge';
 
 interface Message {
   role: 'user' | 'assistant';
@@ -82,6 +83,15 @@ const ARIFloatingWidget = ({
   useEffect(() => { activeTabRef.current = activeTab; }, [activeTab]);
 
   useEffect(() => subscribeToSkills(setSkills), []);
+
+  const [openGaps, setOpenGaps] = useState<KbGap[]>([]);
+  useEffect(() => {
+    if (role !== 'admin' && role !== 'specialist') {
+      setOpenGaps([]);
+      return;
+    }
+    return subscribeToGaps('open', setOpenGaps);
+  }, [role]);
 
   const activeSkills = useMemo(() => skillsForRole(skills, role), [skills, role]);
 
@@ -158,16 +168,23 @@ const ARIFloatingWidget = ({
     ).join('\n');
 
     const skillsPrompt = buildSkillsPrompt(skills, role);
-    const skillContext = buildSkillContext(role, invoices, students, courses);
+    const skillContext = buildSkillContext(role, invoices, students, courses, openGaps);
+
+    const kbInstructions =
+      role === 'admin' || role === 'specialist'
+        ? `\nKNOWLEDGE BASE ACTIONS:
+- Teach ARI (when teacher says "запам'ятай" / "remember"): {"action": "REMEMBER", "skill": "teach_ari", "payload": {"title": "Коротка назва", "content": "Факт дослівно", "category": "techniques", "visibility": "students"}}
+- Answer a student's open question from OPEN QUESTIONS: {"action": "ANSWER_GAP", "skill": "answer_gaps", "payload": {"gapId": "ID", "answer": "Відповідь викладача дослівно"}}`
+        : '';
 
     return [
       t.system,
       `\nНАЯВНІ НАПРЯМКИ У HUB:\n${courseInfo || 'Немає програм'}`,
       role === 'admin' || role === 'specialist'
-        ? `\nРОЛЬ КОРИСТУВАЧА: ${role}\nАКТИВНА ВКЛАДКА: ${activeTab}\n${skillsPrompt}\n${skillContext}`
+        ? `\nРОЛЬ КОРИСТУВАЧА: ${role}\nАКТИВНА ВКЛАДКА: ${activeTab}\n${kbInstructions}\n${skillsPrompt}\n${skillContext}`
         : '',
     ].filter(Boolean).join('\n');
-  }, [courses, t.system, role, skills, invoices, students, activeTab]);
+  }, [courses, t.system, role, skills, invoices, students, openGaps, activeTab]);
 
   useEffect(() => {
     return () => {
@@ -361,6 +378,51 @@ const ARIFloatingWidget = ({
             status,
           }).catch(e => console.error('[ARI] Add Payment Error:', e));
         }
+      } else if (cmd.action === 'REMEMBER') {
+        rememberFact({
+          content: String(payload.content || ''),
+          title: payload.title,
+          category: payload.category,
+          visibility: payload.visibility,
+        })
+          .then((r) => {
+            const conflictNote = r.conflictTitle
+              ? ` ⚠️ Схожий запис вже є в базі: «${r.conflictTitle}».`
+              : '';
+            const text =
+              r.status === 'pending'
+                ? `⏳ Надіслано на модерацію адміністратору (режим перевірки знань).${conflictNote}`
+                : `✅ Запам'ятала (фрагментів: ${r.chunks}). Тепер відповідатиму за цим знанням.${conflictNote}`;
+            setMessages((prev) => [...prev, { role: 'assistant', content: text }]);
+          })
+          .catch((e) =>
+            setMessages((prev) => [
+              ...prev,
+              { role: 'assistant', content: `Не вдалося запам'ятати: ${e?.message || e}` },
+            ])
+          );
+      } else if (cmd.action === 'ANSWER_GAP') {
+        answerGap({
+          gapId: String(payload.gapId || ''),
+          answer: String(payload.answer || ''),
+          category: payload.category,
+          visibility: payload.visibility,
+        })
+          .then(() =>
+            setMessages((prev) => [
+              ...prev,
+              {
+                role: 'assistant',
+                content: '✅ Відповідь записана в базу знань і надіслана студенту.',
+              },
+            ])
+          )
+          .catch((e) =>
+            setMessages((prev) => [
+              ...prev,
+              { role: 'assistant', content: `Не вдалося записати відповідь: ${e?.message || e}` },
+            ])
+          );
       }
     } catch (e) {
       console.error('[ARI] Command execution failed:', e);

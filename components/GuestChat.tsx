@@ -1,6 +1,6 @@
 import React, { useState, useRef, useEffect, useMemo } from 'react';
-import { Send, Loader2, Sparkles, MessageCircle, User, Bot, ShoppingBag, ArrowRight, Zap, HelpCircle, GraduationCap, Star, X, Info, Shield } from 'lucide-react';
-import { streamGeminiChat } from '../services/gemini';
+import { Send, Loader2, Sparkles, MessageCircle, User, Bot, ShoppingBag, ArrowRight, Zap, X, Shield } from 'lucide-react';
+import { createGuestChat } from '../services/knowledge';
 import { Course, TabType, Invoice, Language } from '../types';
 
 interface Props {
@@ -17,7 +17,7 @@ interface Message {
   isStreaming?: boolean;
 }
 
-const GuestChat: React.FC<Props> = ({ courses, onPurchase, onNavigate, lang }) => {
+const GuestChat: React.FC<Props> = ({ courses, onNavigate, lang }) => {
   const t = useMemo(() => ({
     uk: {
       intro: 'Вітаю! Я ARI, твій інтелектуальний коуч у Magic Lash HUB. Я допоможу тобі обрати найкращий шлях розвитку в індустрії краси. Про що ти хочеш дізнатися сьогодні?',
@@ -82,21 +82,22 @@ const GuestChat: React.FC<Props> = ({ courses, onPurchase, onNavigate, lang }) =
   const [input, setInput] = useState('');
   const [isTyping, setIsTyping] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null);
-  const abortControllerRef = useRef<AbortController | null>(null);
 
-  const systemInstruction = useMemo(() => {
+  const chatInstance = useMemo(() => {
     const courseInfo = courses.map(c =>
-      `- ID: ${c.id}, Назва: ${c.title}, Ціна: $${c.price}, Опис: ${c.description}`
+      `- ID: ${c.id}, Назва: ${c.title}, Ціна: $${c.price ?? 0}, Опис: ${c.description || ''}`
     ).join('\n');
 
-    return `${t.system}\n\nНАЯВНІ НАПРЯМКИ У HUB:\n${courseInfo}`;
-  }, [courses, t.system]);
+    const persona = lang === 'en'
+      ? 'Polite, concise, inspiring. Never use "courses, lessons, teaching, academy": use "direction, program, HUB, practice". If recommending a catalog direction, append [ID:c1] using the exact ID from the catalog.'
+      : 'Ввічливо, лаконічно, натхненно. Не використовуй слова «курси, уроки, навчання, академія»: кажи «напрямок, програма, HUB, практика». Якщо рекомендуєш напрямок із каталогу, додай в кінці його ID у форматі [ID:c1] (ID бери з каталогу).';
 
-  useEffect(() => {
-    return () => {
-      abortControllerRef.current?.abort();
-    };
-  }, []);
+    return createGuestChat({
+      lang,
+      persona,
+      facts: `${t.system}\n\nНАЯВНІ НАПРЯМКИ У HUB:\n${courseInfo}`,
+    });
+  }, [courses, t.system, lang]);
 
   useEffect(() => {
     if (scrollRef.current) {
@@ -111,43 +112,30 @@ const GuestChat: React.FC<Props> = ({ courses, onPurchase, onNavigate, lang }) =
     const userMessage = text.trim();
     if (!userMessage || isTyping) return;
 
-    const history = messages
-      .filter(m => m.content.trim().length > 0 && !m.isStreaming)
-      .slice(-20)
-      .map(m => ({ role: m.role, content: m.content }));
-
     setInput('');
     setMessages(prev => [...prev, { role: 'user', content: userMessage }]);
     setIsTyping(true);
-
-    abortControllerRef.current?.abort();
-    const controller = new AbortController();
-    abortControllerRef.current = controller;
 
     try {
       let fullResponse = '';
       setMessages(prev => [...prev, { role: 'assistant', content: '', isStreaming: true }]);
 
-      await streamGeminiChat({
-        message: userMessage,
-        history,
-        systemInstruction,
-        signal: controller.signal,
-        onChunk: (chunkText) => {
-          fullResponse += chunkText;
+      for await (const chunk of chatInstance.sendMessageStream({ message: userMessage })) {
+        if (chunk.text) {
+          fullResponse += chunk.text;
           setMessages(prev => {
             const newMessages = [...prev];
             const lastIndex = newMessages.length - 1;
             newMessages[lastIndex] = { ...newMessages[lastIndex], content: fullResponse };
             return newMessages;
           });
-        },
-      });
+        }
+      }
 
       const idMatch = fullResponse.match(/\[ID:(c[\w-]+)\]/);
       if (idMatch) {
         const courseId = idMatch[1];
-        const cleanText = fullResponse.replace(/\[ID:c[\w-]+\]/, '').trim();
+        const cleanText = fullResponse.replace(/\[ID:c[\w-]+\]/g, '').trim();
         setMessages(prev => {
           const newMessages = [...prev];
           const lastIndex = newMessages.length - 1;
@@ -167,7 +155,6 @@ const GuestChat: React.FC<Props> = ({ courses, onPurchase, onNavigate, lang }) =
         });
       }
     } catch (err) {
-      if ((err as { name?: string })?.name === 'AbortError') return;
       console.error(err);
       const fallback = lang === 'uk'
         ? 'Вибач, сталася помилка з\'єднання з сервером. Спробуй ще раз.'

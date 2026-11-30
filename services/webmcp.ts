@@ -38,8 +38,8 @@ export interface WebMCPConfig {
 const ALLOWED_TABS_BY_ROLE: Record<UserRole, TabType[]> = {
   guest: ['showcase', 'hub-3d', 'guest-chat'],
   student: ['showcase', 'hub-3d', 'my-courses', 'live-assistant', 'finance'],
-  specialist: ['showcase', 'hub-3d', 'specialist-dashboard', 'live-assistant', 'courses-admin', 'finance'],
-  admin: ['showcase', 'hub-3d', 'specialist-dashboard', 'live-assistant', 'courses-admin', 'ai-lab', 'skills', 'access', 'finance'],
+  specialist: ['showcase', 'hub-3d', 'specialist-dashboard', 'live-assistant', 'courses-admin', 'knowledge-base', 'gaps', 'finance'],
+  admin: ['showcase', 'hub-3d', 'specialist-dashboard', 'live-assistant', 'courses-admin', 'knowledge-base', 'gaps', 'ai-lab', 'skills', 'access', 'finance'],
 };
 
 const getModelContext = (): NavigatorModelContext | null => {

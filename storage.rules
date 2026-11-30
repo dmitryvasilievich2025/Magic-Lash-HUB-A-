@@ -30,7 +30,7 @@ service firebase.storage {
     }
     match /knowledge/{allPaths=**} {
       allow read: if isStaff();
-      allow write: if isStaff() && request.resource.size < 50 * 1024 * 1024;
+      allow write: if isStaff() && request.resource.size < 200 * 1024 * 1024;
     }
     match /staff/{allPaths=**} {
       allow read: if request.auth != null;

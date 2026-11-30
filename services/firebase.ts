@@ -1,5 +1,5 @@
 
-import { initializeApp } from "firebase/app";
+import { getApp, getApps, initializeApp, type FirebaseApp } from "firebase/app";
 import { 
   getAuth, 
   GoogleAuthProvider, 
@@ -13,6 +13,7 @@ import {
   setPersistence,
   browserLocalPersistence,
   browserSessionPersistence,
+  type Auth,
   type User 
 } from "firebase/auth";
 import { 
@@ -27,9 +28,10 @@ import {
   onSnapshot, 
   initializeFirestore, 
   deleteDoc, 
-  FieldValue 
+  FieldValue,
+  type Firestore
 } from "firebase/firestore";
-import { getStorage, ref, uploadBytes, getDownloadURL } from "firebase/storage";
+import { getStorage, ref, uploadBytes, getDownloadURL, type FirebaseStorage } from "firebase/storage";
 import { getAnalytics, isSupported } from "firebase/analytics";
 import { Course, Section, Invoice, Student } from "../types";
 
@@ -43,13 +45,37 @@ const firebaseConfig = {
   measurementId: "G-W6EVJDPMQ0"
 };
 
-const app = initializeApp(firebaseConfig);
-export const auth = getAuth(app);
-export const db = initializeFirestore(app, {
-  experimentalForceLongPolling: true,
-});
-export const storage = getStorage(app);
-export const analytics = typeof window !== 'undefined' ? isSupported().then(yes => yes ? getAnalytics(app) : null) : null;
+let app: FirebaseApp;
+let auth: Auth;
+let db: Firestore;
+let storage: FirebaseStorage;
+
+try {
+  app = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
+  auth = getAuth(app);
+  try {
+    db = initializeFirestore(app, {
+      experimentalForceLongPolling: true,
+    });
+  } catch {
+    db = getFirestore(app);
+  }
+  storage = getStorage(app);
+} catch (error) {
+  console.error("[Firebase] Startup initialization error:", error);
+  throw error;
+}
+
+export { auth, db, storage };
+
+export const analytics = typeof window !== 'undefined'
+  ? isSupported()
+      .then((yes) => (yes ? getAnalytics(app) : null))
+      .catch((error) => {
+        console.warn("[Firebase] Analytics unavailable:", error);
+        return null;
+      })
+  : null;
 
 const googleProvider = new GoogleAuthProvider();
 
