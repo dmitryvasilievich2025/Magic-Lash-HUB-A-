@@ -9,9 +9,34 @@ export default defineConfig({
     host: '0.0.0.0',
     allowedHosts: true,
     hmr: false,
+    ws: false,
   },
   plugins: [
     react(),
+    {
+      name: 'disable-vite-client-ws-when-hmr-off',
+      apply: 'serve',
+      enforce: 'post',
+      transform(code, id) {
+        if (id.replace(/\\/g, '/').endsWith('/vite/dist/client/client.mjs')) {
+          const startMarker = 'const transport = normalizeModuleRunnerTransport(';
+          const endMarker = 'let willUnload = false;';
+          const startIdx = code.indexOf(startMarker);
+          const endIdx = code.indexOf(endMarker);
+          if (startIdx !== -1 && endIdx !== -1 && endIdx > startIdx) {
+            return (
+              code.slice(0, startIdx) +
+              'const transport = normalizeModuleRunnerTransport({\n' +
+              '  connect() {},\n' +
+              '  disconnect() {},\n' +
+              '  async send() {}\n' +
+              '});\n' +
+              code.slice(endIdx)
+            );
+          }
+        }
+      },
+    },
     VitePWA({
       registerType: 'autoUpdate',
       includeAssets: ['icon.svg', 'apple-touch-icon.png', 'pwa-192x192.png', 'pwa-512x512.png', 'pwa-maskable-512x512.png'],

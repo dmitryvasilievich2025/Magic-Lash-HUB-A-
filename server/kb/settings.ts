@@ -1,5 +1,5 @@
-import { Role } from './policy';
-import { Audience } from './types';
+import type { Role } from './policy.ts';
+import type { Audience } from './types.ts';
 
 export type AnswerLength = 'short' | 'medium' | 'detailed';
 export type NumberCheckMode = 'block' | 'warn';

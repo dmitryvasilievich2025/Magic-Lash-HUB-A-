@@ -1,7 +1,7 @@
 
 import React, { useState, useRef, useEffect, useMemo } from 'react';
-import { Mic, MicOff, Loader2, Zap, ArrowRight, X, Video, ChevronLeft, ChevronRight, Lock, PlayCircle, Sparkles, List, Send } from 'lucide-react';
-import { encodeBase64, decodeBase64, decodeAudioData, streamGeminiChat } from '../services/gemini';
+import { Mic, MicOff, Loader2, Zap, ArrowRight, X, Video, ChevronLeft, ChevronRight, Lock, PlayCircle, Sparkles, List, Send, Volume2, Square } from 'lucide-react';
+import { encodeBase64, decodeBase64, decodeAudioData, streamGeminiChat, synthesizeSpeech } from '../services/gemini';
 import { askGrounded, retrieveKnowledge, subscribeToMyGaps } from '../services/knowledge';
 import { auth } from '../services/firebase';
 import { Course, Language } from '../types';
@@ -27,24 +27,48 @@ const LiveAssistant: React.FC<Props> = ({ activeCourse, studentName = 'Марі�
   const [quizHistory, setQuizHistory] = useState<Record<number, number>>({});
 
   const flatSteps = useMemo(() => {
-    if (!activeCourse?.sections) return [];
-    let globalCounter = 1;
-    return activeCourse.sections.flatMap((section, secIdx) => 
-      section.lessons.flatMap((lesson, lesIdx) => 
-        lesson.steps.map((step, stepIdx) => ({
-          ...step,
-          globalId: globalCounter++, 
-          sectionTitle: section.title,
-          lessonTitle: lesson.title,
-          isLast: false,
-          contextLabel: `Модуль ${secIdx + 1} • Урок ${lesIdx + 1}`
-        }))
-      )
-    ).map((step, idx, arr) => ({ ...step, isLast: idx === arr.length - 1 }));
-  }, [activeCourse]);
+    const steps = activeCourse?.sections?.length
+      ? (() => {
+          let globalCounter = 1;
+          return activeCourse.sections.flatMap((section, secIdx) =>
+            section.lessons.flatMap((lesson, lesIdx) =>
+              lesson.steps.map((step) => ({
+                ...step,
+                globalId: globalCounter++,
+                sectionTitle: section.title,
+                lessonTitle: lesson.title,
+                isLast: false,
+                contextLabel: `Модуль ${secIdx + 1} • Урок ${lesIdx + 1}`,
+              }))
+            )
+          );
+        })()
+      : [];
+
+    if (steps.length > 0) {
+      return steps.map((step, idx, arr) => ({ ...step, isLast: idx === arr.length - 1 }));
+    }
+
+    return [
+      {
+        id: 1,
+        globalId: 1,
+        title: lang === 'en' ? 'Live Practice with ARI' : 'Жива практика з ARI',
+        description:
+          lang === 'en'
+            ? 'Ask any question by voice or text about Magic Lash & InLei protocols, technique, or theory.'
+            : 'Ставте будь-які запитання голосом або текстом щодо протоколів Magic Lash та InLei, техніки й теорії.',
+        type: 'interaction' as const,
+        sectionTitle: 'Magic Lash HUB',
+        lessonTitle: 'ARI Коуч',
+        isLast: true,
+        contextLabel: 'ARI Коуч • Вільна практика',
+      },
+    ];
+  }, [activeCourse, lang]);
 
   const [currentStepIndex, setCurrentStepIndex] = useState(0);
-  const currentStep = flatSteps[currentStepIndex];
+  const currentStep = flatSteps[currentStepIndex] ?? flatSteps[0];
 
   const [quizAnswers, setQuizAnswers] = useState<Record<string, number>>({});
   const [quizSubmitted, setQuizSubmitted] = useState(false);
@@ -57,6 +81,9 @@ const LiveAssistant: React.FC<Props> = ({ activeCourse, studentName = 'Марі�
   const streamRef = useRef<MediaStream | null>(null);
   const isReadyRef = useRef<boolean>(false);
   const nextStartTimeRef = useRef<number>(0);
+  const receivedErrorRef = useRef<boolean>(false);
+  const ttsAudioRef = useRef<HTMLAudioElement | null>(null);
+  const [speakingMsgIdx, setSpeakingMsgIdx] = useState<number | null>(null);
 
   const isExtension = activeCourse?.isExtensionCourse || false;
   const brandAccent = isExtension ? 'text-purple-400' : 'text-yellow-500';
@@ -104,6 +131,36 @@ const LiveAssistant: React.FC<Props> = ({ activeCourse, studentName = 'Марі�
     });
   }, [lang]);
 
+  const stopTtsAudio = () => {
+    if (ttsAudioRef.current) {
+      ttsAudioRef.current.pause();
+      ttsAudioRef.current.src = '';
+      ttsAudioRef.current = null;
+    }
+    setSpeakingMsgIdx(null);
+  };
+
+  const playTranscriptSpeech = async (text: string, idx: number) => {
+    if (!text.trim()) return;
+    if (speakingMsgIdx === idx) {
+      stopTtsAudio();
+      return;
+    }
+    stopTtsAudio();
+    setSpeakingMsgIdx(idx);
+    try {
+      const url = await synthesizeSpeech(text);
+      const audio = new Audio(url);
+      ttsAudioRef.current = audio;
+      audio.onended = () => setSpeakingMsgIdx(null);
+      audio.onerror = () => setSpeakingMsgIdx(null);
+      await audio.play();
+    } catch (err) {
+      console.warn('[LiveAssistant TTS]', err);
+      setSpeakingMsgIdx(null);
+    }
+  };
+
   const stopSession = () => {
     isReadyRef.current = false;
     nextStartTimeRef.current = 0;
@@ -143,21 +200,38 @@ const LiveAssistant: React.FC<Props> = ({ activeCourse, studentName = 'Марі�
   useEffect(() => {
     return () => {
       stopSession();
+      stopTtsAudio();
     };
   }, []);
 
   const startSession = async () => {
     if (!currentStep) return;
     stopSession();
+    stopTtsAudio();
+    receivedErrorRef.current = false;
     setIsConnecting(true);
     setTranscript([]);
 
     try {
-      audioContextInRef.current = new AudioContext({ sampleRate: 16000 });
       audioContextOutRef.current = new AudioContext({ sampleRate: 24000 });
+      await audioContextOutRef.current.resume().catch(() => {});
 
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      streamRef.current = stream;
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        streamRef.current = stream;
+        audioContextInRef.current = new AudioContext({ sampleRate: 16000 });
+        await audioContextInRef.current.resume().catch(() => {});
+      } catch {
+        setTranscript([
+          {
+            role: 'ARI',
+            text:
+              lang === 'en'
+                ? 'Microphone is unavailable in this browser window. You can type below and ARI will reply by voice.'
+                : 'Мікрофон недоступний у цьому вікні — пишіть нижче, а ARI відповідатиме голосом.',
+          },
+        ]);
+      }
 
       const courseTitle = activeCourse?.title || '';
 
@@ -249,6 +323,16 @@ const LiveAssistant: React.FC<Props> = ({ activeCourse, studentName = 'Марі�
             source.connect(processor);
             processor.connect(audioContextInRef.current.destination);
           }
+
+          ws.send(
+            JSON.stringify({
+              type: 'text',
+              text:
+                lang === 'en'
+                  ? `Hello ARI! Please briefly greet ${studentName} and start this step.`
+                  : `Привіт, ARI! Коротко привітайся зі студентом (${studentName}) і почни заняття.`,
+            })
+          );
           return;
         }
 
@@ -278,6 +362,9 @@ const LiveAssistant: React.FC<Props> = ({ activeCourse, studentName = 'Марі�
 
         if (msg.type === 'audio' && msg.data && audioContextOutRef.current) {
           const ctx = audioContextOutRef.current;
+          if (ctx.state === 'suspended') {
+            await ctx.resume().catch(() => {});
+          }
           const audioBuffer = await decodeAudioData(decodeBase64(msg.data), ctx, 24000, 1);
           const source = ctx.createBufferSource();
           source.buffer = audioBuffer;
@@ -294,6 +381,7 @@ const LiveAssistant: React.FC<Props> = ({ activeCourse, studentName = 'Марі�
         }
 
         if (msg.type === 'error') {
+          receivedErrorRef.current = true;
           setTranscript(prev => [
             ...prev,
             { role: 'ARI', text: msg.message || 'Помилка голосового зʼєднання.' },
@@ -302,11 +390,28 @@ const LiveAssistant: React.FC<Props> = ({ activeCourse, studentName = 'Марі�
         }
       };
 
-      ws.onclose = () => stopSession();
-      ws.onerror = () => stopSession();
-    } catch (err) {
+      ws.onclose = () => {
+        if (!isReadyRef.current && !receivedErrorRef.current) {
+          setTranscript(prev => [
+            ...prev,
+            { role: 'ARI', text: 'Не вдалося встановити голосове зʼєднання із сервером.' },
+          ]);
+        }
+        stopSession();
+      };
+      ws.onerror = () => {
+        if (!receivedErrorRef.current) {
+          receivedErrorRef.current = true;
+          setTranscript(prev => [
+            ...prev,
+            { role: 'ARI', text: 'Помилка WebSocket-зʼєднання з голосовим сервером.' },
+          ]);
+        }
+        stopSession();
+      };
+    } catch (err: any) {
       console.error(err);
-      setTranscript([{ role: 'ARI', text: 'Не вдалося запустити голосову сесію.' }]);
+      setTranscript([{ role: 'ARI', text: err?.message || 'Не вдалося запустити голосову сесію.' }]);
       stopSession();
     }
   };
@@ -355,6 +460,12 @@ const LiveAssistant: React.FC<Props> = ({ activeCourse, studentName = 'Марі�
 
     setTextInput('');
     setTranscript((prev) => [...prev, { role: 'user', text: message }]);
+
+    if (isActive && isReadyRef.current && wsRef.current?.readyState === WebSocket.OPEN) {
+      wsRef.current.send(JSON.stringify({ type: 'text', text: message }));
+      return;
+    }
+
     setIsAskingText(true);
 
     const stepContext = currentStep
@@ -442,7 +553,6 @@ const LiveAssistant: React.FC<Props> = ({ activeCourse, studentName = 'Марі�
     }
   };
 
-  if (!currentStep) return null;
   const progressPercent = ((currentStepIndex + 1) / flatSteps.length) * 100;
 
   return (
@@ -547,6 +657,16 @@ const LiveAssistant: React.FC<Props> = ({ activeCourse, studentName = 'Марі�
                   <div key={i} className={`animate-in fade-in slide-in-from-bottom-2 ${msg.role === 'ARI' ? 'pl-2' : 'pr-2 text-right'}`}>
                      <p className={`text-[8px] font-black uppercase tracking-widest mb-1 ${msg.role === 'ARI' ? brandAccent : 'text-gray-500'}`}>{msg.role === 'user' ? studentName : msg.role}</p>
                      <div className={`p-3.5 rounded-2xl text-[11px] font-medium leading-relaxed shadow-sm whitespace-pre-wrap ${msg.role === 'ARI' ? 'bg-[#12141C] border border-[#1F232B] text-gray-200 text-left' : 'bg-[#1F232B] text-white text-left'}`}>{msg.text || '...'}</div>
+                     {msg.role === 'ARI' && msg.text && (
+                       <button
+                         type="button"
+                         onClick={() => playTranscriptSpeech(msg.text, i)}
+                         className="mt-1 inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[9px] font-bold text-gray-400 hover:text-white hover:bg-white/5 transition-colors"
+                       >
+                         {speakingMsgIdx === i ? <Square size={9} /> : <Volume2 size={10} />}
+                         <span>{speakingMsgIdx === i ? (lang === 'en' ? 'Stop' : 'Стоп') : (lang === 'en' ? 'Listen' : 'Озвучити')}</span>
+                       </button>
+                     )}
                   </div>
                ))}
                {isAskingText && (

@@ -264,3 +264,51 @@ export const suggestTags = async (content: string): Promise<string[]> => {
   return Array.isArray(data?.tags) ? data.tags : [];
 };
 
+/**
+ * Озвучення тексту через серверний проксі (/api/gemini/tts -> WAV base64)
+ */
+export const synthesizeSpeech = async (
+  text: string,
+  options: { voiceName?: string; style?: string; signal?: AbortSignal } = {}
+): Promise<string> => {
+  const res = await fetch('/api/gemini/tts', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      text,
+      voiceName: options.voiceName,
+      style: options.style,
+    }),
+    signal: options.signal,
+  });
+
+  if (!res.ok) {
+    throw new Error(await parseErrorResponse(res, 'Не вдалося озвучити текст'));
+  }
+
+  const data = await res.json();
+  if (!data?.audioBase64) {
+    throw new Error('Сервер не повернув аудіо.');
+  }
+  return `data:${data.mimeType || 'audio/wav'};base64,${data.audioBase64}`;
+};
+
+/**
+ * Розпізнавання голосу через серверний проксі (/api/gemini/transcribe)
+ */
+export const transcribeAudio = async (audioBase64: string, mimeType: string, lang?: string): Promise<string> => {
+  const res = await fetch('/api/gemini/transcribe', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ audioBase64, mimeType, lang }),
+  });
+
+  if (!res.ok) {
+    throw new Error(await parseErrorResponse(res, 'Не вдалося розпізнати голос'));
+  }
+
+  const data = await res.json();
+  return typeof data?.text === 'string' ? data.text.trim() : '';
+};
+
+

@@ -1,6 +1,7 @@
 import React, { useState, useRef, useEffect, useMemo } from 'react';
-import { Send, Loader2, Sparkles, MessageCircle, User, Bot, ShoppingBag, ArrowRight, Zap, X, Shield } from 'lucide-react';
+import { Send, Loader2, Sparkles, MessageCircle, User, Bot, ShoppingBag, ArrowRight, Zap, X, Shield, Volume2, Square } from 'lucide-react';
 import { createGuestChat } from '../services/knowledge';
+import { synthesizeSpeech } from '../services/gemini';
 import { Course, TabType, Invoice, Language } from '../types';
 
 interface Props {
@@ -81,7 +82,41 @@ const GuestChat: React.FC<Props> = ({ courses, onNavigate, lang }) => {
   ]);
   const [input, setInput] = useState('');
   const [isTyping, setIsTyping] = useState(false);
+  const [speakingIdx, setSpeakingIdx] = useState<number | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+
+  const stopSpeech = () => {
+    if (audioRef.current) {
+      audioRef.current.pause();
+      audioRef.current.src = '';
+      audioRef.current = null;
+    }
+    setSpeakingIdx(null);
+  };
+
+  useEffect(() => () => stopSpeech(), []);
+
+  const playSpeech = async (text: string, idx: number) => {
+    const clean = text.replace(/\[ID:c[\w-]+\]/g, '').trim();
+    if (!clean) return;
+    if (speakingIdx === idx) {
+      stopSpeech();
+      return;
+    }
+    stopSpeech();
+    setSpeakingIdx(idx);
+    try {
+      const url = await synthesizeSpeech(clean);
+      const audio = new Audio(url);
+      audioRef.current = audio;
+      audio.onended = () => setSpeakingIdx(null);
+      audio.onerror = () => setSpeakingIdx(null);
+      await audio.play();
+    } catch {
+      setSpeakingIdx(null);
+    }
+  };
 
   const chatInstance = useMemo(() => {
     const courseInfo = courses.map(c =>
@@ -156,9 +191,10 @@ const GuestChat: React.FC<Props> = ({ courses, onNavigate, lang }) => {
       }
     } catch (err) {
       console.error(err);
-      const fallback = lang === 'uk'
+      const detail = err instanceof Error && err.message.trim() ? err.message.trim() : '';
+      const fallback = detail || (lang === 'uk'
         ? 'Вибач, сталася помилка з\'єднання з сервером. Спробуй ще раз.'
-        : 'Sorry, connection error. Please try again.';
+        : 'Sorry, connection error. Please try again.');
       setMessages(prev => {
         const last = prev[prev.length - 1];
         if (last?.role === 'assistant' && last.isStreaming) {
@@ -208,10 +244,20 @@ const GuestChat: React.FC<Props> = ({ courses, onNavigate, lang }) => {
                 {msg.role === 'assistant' ? <Bot size={24} /> : <User size={24} />}
               </div>
               <div className={`flex flex-col gap-4 max-w-[85%] ${msg.role === 'user' ? 'items-end' : 'items-start'}`}>
-                <div className={`p-6 md:p-8 rounded-[2.5rem] text-[15px] font-medium leading-[1.8] text-left border shadow-2xl relative ${msg.role === 'assistant' ? 'bg-[#12141C] border-[#1F232B] text-gray-200 rounded-tl-none' : 'bg-[#1F232B] border-white/5 text-white rounded-tr-none'}`}>
+                <div className={`p-6 md:p-8 rounded-[2.5rem] text-[15px] font-medium leading-[1.8] text-left border shadow-2xl relative whitespace-pre-wrap ${msg.role === 'assistant' ? 'bg-[#12141C] border-[#1F232B] text-gray-200 rounded-tl-none' : 'bg-[#1F232B] border-white/5 text-white rounded-tr-none'}`}>
                    {msg.role === 'assistant' && <div className="absolute top-0 left-0 w-1 h-12 bg-purple-600 rounded-full -translate-x-1 opacity-20" />}
                    {msg.content || (msg.isStreaming ? '...' : '')}
                 </div>
+                {msg.role === 'assistant' && !msg.isStreaming && msg.content && (
+                  <button
+                    type="button"
+                    onClick={() => playSpeech(msg.content, i)}
+                    className="inline-flex items-center gap-1.5 px-3 py-1 rounded-xl text-[11px] font-bold text-gray-400 hover:text-purple-300 hover:bg-white/5 transition-colors"
+                  >
+                    {speakingIdx === i ? <Square size={11} /> : <Volume2 size={12} />}
+                    <span>{speakingIdx === i ? (lang === 'uk' ? 'Стоп' : 'Stop') : (lang === 'uk' ? 'Озвучити' : 'Speak')}</span>
+                  </button>
+                )}
                 
                 {msg.recommendedCourseId && !msg.isStreaming && (
                   <div className="w-full bg-gradient-to-br from-[#12141C] to-[#0D0F16] border border-purple-500/30 rounded-[3rem] p-8 flex items-center gap-8 animate-in zoom-in duration-700 shadow-2xl group relative overflow-hidden">

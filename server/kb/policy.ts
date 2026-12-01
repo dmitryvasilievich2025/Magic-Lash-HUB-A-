@@ -18,11 +18,13 @@ export const GUEST_LIMITS = {
 };
 
 export class PolicyError extends Error {
+  code: 'unauthenticated' | 'permission-denied' | 'invalid-argument';
   constructor(
-    public code: 'unauthenticated' | 'permission-denied' | 'invalid-argument',
+    code: 'unauthenticated' | 'permission-denied' | 'invalid-argument',
     message: string
   ) {
     super(message);
+    this.code = code;
     this.name = 'PolicyError';
   }
 }

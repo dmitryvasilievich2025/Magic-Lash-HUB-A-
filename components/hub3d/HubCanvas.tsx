@@ -16,6 +16,23 @@ import {
   WelcomeHallZone,
 } from './ProceduralAssets';
 
+// @react-three/fiber 9.x instantiates THREE.Clock internally inside createStore,
+// which logs a deprecation notice on three@0.187+. Filter only that internal message.
+let r3fClockWarningGuarded = false;
+function installThreeClockWarningGuard() {
+  if (r3fClockWarningGuarded || typeof console === 'undefined') return;
+  r3fClockWarningGuarded = true;
+  const origWarn = console.warn.bind(console);
+  console.warn = (...args: unknown[]) => {
+    const first = typeof args[0] === 'string' ? args[0] : '';
+    if (first.includes('THREE.Clock: This module has been deprecated')) {
+      return;
+    }
+    origWarn(...args);
+  };
+}
+installThreeClockWarningGuard();
+
 function detectSoftwareWebGL(): boolean {
   if (typeof document === 'undefined') return false;
   try {
@@ -91,7 +108,7 @@ export function HubCanvas({
   return (
     <div className="relative w-full h-full bg-[#f5f1eb]">
       <Canvas
-        shadows={!isSoftwareGl}
+        shadows={isSoftwareGl ? false : 'percentage'}
         dpr={isSoftwareGl ? 1 : [1, 2]}
         camera={{ position: [0, 3.2, 8.5], fov: 45, near: 0.1, far: 60 }}
         gl={{

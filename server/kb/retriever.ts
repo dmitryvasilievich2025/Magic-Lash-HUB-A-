@@ -1,4 +1,4 @@
-import { Audience, Chunk, KbStore } from './types';
+import type { Audience, Chunk, KbStore } from './types.ts';
 
 export const normalize = (v: number[]): number[] => {
   const n = Math.sqrt(v.reduce((s, x) => s + x * x, 0)) || 1;
@@ -19,7 +19,10 @@ export interface Hit {
 
 export class Retriever {
   private cache: { version: number; chunks: Chunk[] } | null = null;
-  constructor(private store: KbStore) {}
+  private store: KbStore;
+  constructor(store: KbStore) {
+    this.store = store;
+  }
 
   private async chunks(): Promise<Chunk[]> {
     const v = await this.store.version();

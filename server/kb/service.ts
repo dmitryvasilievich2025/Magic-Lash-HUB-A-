@@ -1,27 +1,27 @@
 import { Type } from '@google/genai';
-import { dayKey } from './limits';
-import { PolicyError, Role, extractText } from './policy';
-import { Retriever, normalize } from './retriever';
+import { dayKey } from './limits.ts';
+import { PolicyError, type Role, extractText } from './policy.ts';
+import { Retriever, normalize } from './retriever.ts';
 import {
-  AriSettings,
+  type AriSettings,
   DEFAULT_ARI_SETTINGS,
-  QuestionLogEntry,
+  type QuestionLogEntry,
   audienceForCategoryFromSettings,
   sanitizeAriSettings,
-} from './settings';
-import { chunkText, hashQuestion, isSafetyTopic, numbersSupported, redactPII } from './text';
+} from './settings.ts';
+import { chunkText, hashQuestion, isSafetyTopic, numbersSupported, redactPII } from './text.ts';
 import {
   AUDIENCES,
-  Audience,
+  type Audience,
   CATEGORIES,
-  Chunk,
-  Coverage,
-  Gap,
-  GenAI,
-  KbEntry,
-  KbStore,
+  type Chunk,
+  type Coverage,
+  type Gap,
+  type GenAI,
+  type KbEntry,
+  type KbStore,
   audiencesFor,
-} from './types';
+} from './types.ts';
 
 export interface Embedder {
   embed(texts: string[], task: 'RETRIEVAL_DOCUMENT' | 'RETRIEVAL_QUERY'): Promise<number[][]>;

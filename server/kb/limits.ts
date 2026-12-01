@@ -1,4 +1,4 @@
-import { DAILY_LIMITS, GUEST_LIMITS, Kind, Role } from './policy';
+import { DAILY_LIMITS, GUEST_LIMITS, type Kind, type Role } from './policy.ts';
 
 export interface CounterStore {
   increment(key: string, max: number, ttlHours: number): Promise<boolean>;

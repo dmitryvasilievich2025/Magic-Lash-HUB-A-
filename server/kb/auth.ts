@@ -1,7 +1,7 @@
 import { createVerify } from 'node:crypto';
 import type { Request } from 'express';
-import { Role } from './policy';
-import { AUDIENCES, Audience, KbEntry } from './types';
+import type { Role } from './policy.ts';
+import { AUDIENCES, type Audience, type KbEntry } from './types.ts';
 
 export const FIREBASE_PROJECT_ID = 'magic-lash-hub-ai';
 const CERTS_URL =

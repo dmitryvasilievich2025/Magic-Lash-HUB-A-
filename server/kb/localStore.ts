@@ -1,15 +1,15 @@
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { CounterStore } from './limits';
+import type { CounterStore } from './limits.ts';
 import {
-  AriSettings,
-  AriSettingsHistoryEntry,
+  type AriSettings,
+  type AriSettingsHistoryEntry,
   DEFAULT_ARI_SETTINGS,
-  QuestionLogEntry,
+  type QuestionLogEntry,
   sanitizeAriSettings,
   summarizeSettingsDiff,
-} from './settings';
-import { Chunk, Coverage, Gap, KbDayStats, KbEntry, KbStore } from './types';
+} from './settings.ts';
+import type { Chunk, Coverage, Gap, KbDayStats, KbEntry, KbStore } from './types.ts';
 
 interface PersistedState {
   version: number;
@@ -41,8 +41,11 @@ export class LocalKbStore implements KbStore, CounterStore {
   private state: PersistedState = DEFAULT_STATE();
   private loaded = false;
   private writeChain: Promise<void> = Promise.resolve();
+  private readonly filePath: string;
 
-  constructor(private readonly filePath: string) {}
+  constructor(filePath: string) {
+    this.filePath = filePath;
+  }
 
   private async ensureLoaded(): Promise<void> {
     if (this.loaded) return;

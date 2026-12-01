@@ -1,9 +1,9 @@
 import React, { useState, useRef, useEffect, useMemo } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import {
-  Bot, X, Send, Sparkles, User, Minimize2, ArrowRight, Zap
+  Bot, X, Send, Sparkles, User, Minimize2, ArrowRight, Zap, Volume2, VolumeX, Mic, Square, Loader2, Headphones
 } from 'lucide-react';
-import { streamGeminiChat } from '../services/gemini';
+import { streamGeminiChat, synthesizeSpeech, transcribeAudio } from '../services/gemini';
 import { Course, Invoice, Language, PaymentRecord, Skill, Student, TabType, UserRole } from '../types';
 import {
   DEFAULT_SKILLS,
@@ -64,9 +64,18 @@ const ARIFloatingWidget = ({
   const [isTyping, setIsTyping] = useState(false);
   const [skills, setSkills] = useState<Skill[]>(DEFAULT_SKILLS);
   const [pendingCommands, setPendingCommands] = useState<ParsedAriCommand[]>([]);
+  const [autoSpeak, setAutoSpeak] = useState(false);
+  const [speakingIndex, setSpeakingIndex] = useState<number | null>(null);
+  const [isRecording, setIsRecording] = useState(false);
+  const [isTranscribing, setIsTranscribing] = useState(false);
 
   const scrollRef = useRef<HTMLDivElement>(null);
   const abortControllerRef = useRef<AbortController | null>(null);
+  const audioPlayerRef = useRef<HTMLAudioElement | null>(null);
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const mediaStreamRef = useRef<MediaStream | null>(null);
+  const audioChunksRef = useRef<Blob[]>([]);
+  const autoSpeakRef = useRef<boolean>(false);
 
   const roleRef = useRef<UserRole>(role);
   const skillsRef = useRef<Skill[]>(DEFAULT_SKILLS);
@@ -81,6 +90,38 @@ const ARIFloatingWidget = ({
   useEffect(() => { invoicesRef.current = invoices; }, [invoices]);
   useEffect(() => { studentsRef.current = students; }, [students]);
   useEffect(() => { activeTabRef.current = activeTab; }, [activeTab]);
+  useEffect(() => { autoSpeakRef.current = autoSpeak; }, [autoSpeak]);
+
+  const stopAudioPlayback = () => {
+    if (audioPlayerRef.current) {
+      audioPlayerRef.current.pause();
+      audioPlayerRef.current.src = '';
+      audioPlayerRef.current = null;
+    }
+    setSpeakingIndex(null);
+  };
+
+  const playMessageSpeech = async (text: string, msgIndex: number) => {
+    const clean = text.replace(/\[ID:c[\w-]+\]/g, '').trim();
+    if (!clean) return;
+    if (speakingIndex === msgIndex) {
+      stopAudioPlayback();
+      return;
+    }
+    stopAudioPlayback();
+    setSpeakingIndex(msgIndex);
+    try {
+      const dataUrl = await synthesizeSpeech(clean);
+      const audio = new Audio(dataUrl);
+      audioPlayerRef.current = audio;
+      audio.onended = () => setSpeakingIndex(null);
+      audio.onerror = () => setSpeakingIndex(null);
+      await audio.play();
+    } catch (err) {
+      console.warn('[ARI TTS]', err);
+      setSpeakingIndex(null);
+    }
+  };
 
   useEffect(() => subscribeToSkills(setSkills), []);
 
@@ -189,6 +230,11 @@ const ARIFloatingWidget = ({
   useEffect(() => {
     return () => {
       abortControllerRef.current?.abort();
+      stopAudioPlayback();
+      if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+        mediaRecorderRef.current.stop();
+      }
+      mediaStreamRef.current?.getTracks().forEach((t) => t.stop());
     };
   }, []);
 
@@ -489,11 +535,14 @@ const ARIFloatingWidget = ({
       const courseId = idMatch ? idMatch[1] : undefined;
       const finalText = cleanText.replace(/\[ID:c[\w-]+\]/g, '').trim();
 
+      const spokenText = finalText || (commands.length > 0 ? 'Підготувала дію — перевірте підтвердження нижче.' : '');
+      let assistantIdx = -1;
       setMessages(prev => {
         const newMessages = [...prev];
-        newMessages[newMessages.length - 1] = {
-          ...newMessages[newMessages.length - 1],
-          content: finalText || (commands.length > 0 ? 'Підготувала дію — перевірте підтвердження нижче.' : ''),
+        assistantIdx = newMessages.length - 1;
+        newMessages[assistantIdx] = {
+          ...newMessages[assistantIdx],
+          content: spokenText,
           recommendedCourseId: courseId,
           isStreaming: false,
         };
@@ -503,12 +552,17 @@ const ARIFloatingWidget = ({
       if (commands.length > 0) {
         commands.forEach(handleParsedCommand);
       }
+
+      if (autoSpeakRef.current && spokenText) {
+        void playMessageSpeech(spokenText, assistantIdx >= 0 ? assistantIdx : 0);
+      }
     } catch (err) {
       if ((err as { name?: string })?.name === 'AbortError') return;
       console.error(err);
+      const errDetail = err instanceof Error && err.message.trim() ? err.message.trim() : '';
+      const fallback = errDetail || (lang === 'uk' ? 'Помилка мережі. Спробуйте ще раз.' : 'Connection error. Please try again.');
       setMessages(prev => {
         const last = prev[prev.length - 1];
-        const fallback = lang === 'uk' ? 'Помилка мережі. Спробуйте ще раз.' : 'Connection error. Please try again.';
         if (last?.role === 'assistant' && last.isStreaming) {
           const updated = [...prev];
           updated[updated.length - 1] = { role: 'assistant', content: fallback, isStreaming: false };
@@ -518,6 +572,93 @@ const ARIFloatingWidget = ({
       });
     } finally {
       setIsTyping(false);
+    }
+  };
+
+  const toggleVoiceRecording = async () => {
+    if (isRecording) {
+      if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+        mediaRecorderRef.current.stop();
+      }
+      setIsRecording(false);
+      return;
+    }
+
+    if (isTyping || isTranscribing) return;
+    if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
+      setMessages((prev) => [
+        ...prev,
+        {
+          role: 'assistant',
+          content:
+            lang === 'uk'
+              ? 'Ваш браузер не підтримує запис мікрофона у цьому вікні. Введіть запит текстом.'
+              : 'Microphone recording is not supported in this browser context.',
+        },
+      ]);
+      return;
+    }
+
+    try {
+      stopAudioPlayback();
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      mediaStreamRef.current = stream;
+      audioChunksRef.current = [];
+
+      const mimeType = MediaRecorder.isTypeSupported('audio/webm;codecs=opus')
+        ? 'audio/webm;codecs=opus'
+        : MediaRecorder.isTypeSupported('audio/webm')
+          ? 'audio/webm'
+          : '';
+      const recorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
+      mediaRecorderRef.current = recorder;
+
+      recorder.ondataavailable = (ev) => {
+        if (ev.data && ev.data.size > 0) {
+          audioChunksRef.current.push(ev.data);
+        }
+      };
+
+      recorder.onstop = async () => {
+        stream.getTracks().forEach((tr) => tr.stop());
+        mediaStreamRef.current = null;
+        const blob = new Blob(audioChunksRef.current, { type: recorder.mimeType || 'audio/webm' });
+        audioChunksRef.current = [];
+        if (blob.size < 400) return;
+
+        setIsTranscribing(true);
+        try {
+          const buffer = await blob.arrayBuffer();
+          const bytes = new Uint8Array(buffer);
+          let binary = '';
+          const chunkSize = 0x8000;
+          for (let i = 0; i < bytes.length; i += chunkSize) {
+            binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+          }
+          const base64 = btoa(binary);
+          const recognized = await transcribeAudio(base64, blob.type || 'audio/webm', lang);
+          if (recognized) {
+            setAutoSpeak(true);
+            autoSpeakRef.current = true;
+            await sendMessageText(recognized);
+          }
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : 'Не вдалося розпізнати голос.';
+          setMessages((prev) => [...prev, { role: 'assistant', content: msg }]);
+        } finally {
+          setIsTranscribing(false);
+        }
+      };
+
+      recorder.start();
+      setIsRecording(true);
+    } catch (err) {
+      const msg =
+        err instanceof Error && err.message
+          ? `Мікрофон недоступний: ${err.message}`
+          : 'Немає доступу до мікрофона. Перевірте дозволи браузера.';
+      setMessages((prev) => [...prev, { role: 'assistant', content: msg }]);
+      setIsRecording(false);
     }
   };
 
@@ -555,22 +696,49 @@ const ARIFloatingWidget = ({
                   <span className="text-[10px] font-bold text-gray-400 tracking-wide">{t.status}</span>
                 </div>
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-1.5">
+                {role !== 'guest' && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsOpen(false);
+                      onNavigate('live-assistant');
+                    }}
+                    title={lang === 'uk' ? 'Відкрити живий голосовий режим (ARI Коуч)' : 'Open Live Voice Coach'}
+                    aria-label="Голосовий коуч"
+                    className="p-2 text-purple-300 hover:text-white transition-colors hover:bg-purple-500/20 rounded-xl"
+                  >
+                    <Headphones size={17} />
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    const next = !autoSpeak;
+                    setAutoSpeak(next);
+                    if (!next) stopAudioPlayback();
+                  }}
+                  title={autoSpeak ? 'Вимкнути озвучення відповідей' : 'Увімкнути озвучення відповідей голосом ARI'}
+                  aria-label="Озвучення відповідей"
+                  className={`p-2 rounded-xl transition-colors ${autoSpeak ? 'bg-purple-600/30 text-purple-200' : 'text-gray-400 hover:text-white hover:bg-white/5'}`}
+                >
+                  {autoSpeak ? <Volume2 size={17} /> : <VolumeX size={17} />}
+                </button>
                 <button
                   type="button"
                   onClick={() => setIsMinimized(true)}
                   aria-label="Згорнути"
-                  className="p-2.5 text-gray-400 hover:text-white transition-colors hover:bg-white/5 rounded-xl"
+                  className="p-2 text-gray-400 hover:text-white transition-colors hover:bg-white/5 rounded-xl"
                 >
-                  <Minimize2 size={18} />
+                  <Minimize2 size={17} />
                 </button>
                 <button
                   type="button"
                   onClick={() => setIsOpen(false)}
                   aria-label="Закрити"
-                  className="p-2.5 text-gray-400 hover:text-red-400 transition-colors hover:bg-red-500/10 rounded-xl"
+                  className="p-2 text-gray-400 hover:text-red-400 transition-colors hover:bg-red-500/10 rounded-xl"
                 >
-                  <X size={18} />
+                  <X size={17} />
                 </button>
               </div>
             </div>
@@ -600,10 +768,20 @@ const ARIFloatingWidget = ({
                   <div className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 border border-white/5 ${msg.role === 'assistant' ? 'bg-[#1A1D26] text-purple-400' : 'bg-purple-600 text-white'}`}>
                     {msg.role === 'assistant' ? <Bot size={16} /> : <User size={16} />}
                   </div>
-                  <div className={`flex flex-col gap-3 max-w-[85%] ${msg.role === 'user' ? 'items-end' : 'items-start'}`}>
+                  <div className={`flex flex-col gap-2 max-w-[85%] ${msg.role === 'user' ? 'items-end' : 'items-start'}`}>
                     <div className={`px-5 py-3.5 rounded-3xl text-[13px] font-medium leading-relaxed border whitespace-pre-wrap ${msg.role === 'assistant' ? 'bg-[#1A1D26] border-[#1F232B] text-gray-200 rounded-tl-none text-left' : 'bg-[#1F232B] border-white/5 text-white rounded-tr-none text-right'}`}>
                       {msg.content || (msg.isStreaming ? '...' : '')}
                     </div>
+                    {msg.role === 'assistant' && !msg.isStreaming && msg.content && (
+                      <button
+                        type="button"
+                        onClick={() => playMessageSpeech(msg.content, i)}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[10px] font-bold text-gray-400 hover:text-purple-300 hover:bg-white/5 transition-colors"
+                      >
+                        {speakingIndex === i ? <Square size={10} /> : <Volume2 size={11} />}
+                        <span>{speakingIndex === i ? (lang === 'uk' ? 'Стоп' : 'Stop') : (lang === 'uk' ? 'Озвучити' : 'Speak')}</span>
+                      </button>
+                    )}
                     {msg.recommendedCourseId && !msg.isStreaming && courses.some(c => c.id === msg.recommendedCourseId) && (
                       <div className="w-full bg-[#1A1D26] border border-purple-500/20 rounded-3xl p-4 space-y-4 animate-in zoom-in duration-300 shadow-xl text-left">
                         <div className="flex items-center gap-3">
@@ -683,19 +861,31 @@ const ARIFloatingWidget = ({
             <form onSubmit={handleSend} className="p-4 bg-[#1A1D26]/50 border-t border-[#1F232B] shrink-0">
               <div className="relative flex items-center gap-2">
                 <input
-                  className="w-full bg-[#0A0C10] border border-[#1F232B] rounded-2xl py-3.5 pl-4 pr-12 text-sm font-medium text-gray-200 outline-none focus:border-purple-500/50 transition-colors placeholder-gray-600"
-                  placeholder={t.placeholder}
+                  className="w-full bg-[#0A0C10] border border-[#1F232B] rounded-2xl py-3.5 pl-4 pr-24 text-sm font-medium text-gray-200 outline-none focus:border-purple-500/50 transition-colors placeholder-gray-600"
+                  placeholder={isRecording ? (lang === 'uk' ? 'Запис голосу...' : 'Recording...') : isTranscribing ? (lang === 'uk' ? 'Розпізнаю голос...' : 'Transcribing...') : t.placeholder}
                   value={input}
                   onChange={e => setInput(e.target.value)}
                 />
-                <button
-                  type="submit"
-                  disabled={!input.trim() || isTyping}
-                  aria-label="Надіслати"
-                  className="absolute right-2 top-1/2 -translate-y-1/2 p-2 bg-purple-600 hover:bg-purple-500 text-white rounded-xl shadow-lg transition-colors disabled:opacity-30"
-                >
-                  <Send size={16} />
-                </button>
+                <div className="absolute right-2 top-1/2 -translate-y-1/2 flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={toggleVoiceRecording}
+                    disabled={isTyping || isTranscribing}
+                    aria-label={isRecording ? 'Зупинити запис' : 'Голосовий ввід'}
+                    title={isRecording ? 'Зупинити й надіслати голос' : 'Натисніть і скажіть запит голосом'}
+                    className={`p-2 rounded-xl transition-colors disabled:opacity-30 ${isRecording ? 'bg-red-600 hover:bg-red-500 text-white' : 'bg-[#1F232B] hover:bg-purple-600/30 text-gray-300 hover:text-white'}`}
+                  >
+                    {isTranscribing ? <Loader2 size={16} className="animate-spin" /> : isRecording ? <Square size={16} /> : <Mic size={16} />}
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={!input.trim() || isTyping || isRecording}
+                    aria-label="Надіслати"
+                    className="p-2 bg-purple-600 hover:bg-purple-500 text-white rounded-xl shadow-lg transition-colors disabled:opacity-30"
+                  >
+                    <Send size={16} />
+                  </button>
+                </div>
               </div>
             </form>
           </motion.div>

@@ -1,4 +1,4 @@
-import { Role } from './policy';
+import type { Role } from './policy.ts';
 
 export type Audience = 'public' | 'students' | 'staff';
 export type Coverage = 'full' | 'partial' | 'none';

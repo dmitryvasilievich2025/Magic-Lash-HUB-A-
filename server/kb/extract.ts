@@ -1,9 +1,9 @@
 import { lookup as dnsLookup } from 'node:dns/promises';
 import { isIP } from 'node:net';
-import { PolicyError, extractText } from './policy';
-import { Caller } from './service';
-import { cleanChatExport, htmlToText, redactPII } from './text';
-import { CATEGORIES, GenAI } from './types';
+import { PolicyError, extractText } from './policy.ts';
+import type { Caller } from './service.ts';
+import { cleanChatExport, htmlToText, redactPII } from './text.ts';
+import { CATEGORIES, type GenAI } from './types.ts';
 
 export interface BlobSource {
   read(path: string): Promise<{ data: Buffer; contentType?: string }>;

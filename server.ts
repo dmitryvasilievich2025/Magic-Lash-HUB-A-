@@ -13,15 +13,15 @@ import {
   firestoreSaveKnowledgeEntry,
   resolveCallerFromRequest,
   resolveCallerFromToken,
-} from './server/kb/auth';
-import { ExtractDeps, extractFromBuffer, extractMaterial } from './server/kb/extract';
-import { RateLimitError, guestGuard, spend } from './server/kb/limits';
-import { LocalKbStore } from './server/kb/localStore';
-import { PolicyError, Role } from './server/kb/policy';
-import { Retriever } from './server/kb/retriever';
+} from './server/kb/auth.ts';
+import { type ExtractDeps, extractFromBuffer, extractMaterial } from './server/kb/extract.ts';
+import { RateLimitError, guestGuard, spend } from './server/kb/limits.ts';
+import { LocalKbStore } from './server/kb/localStore.ts';
+import { PolicyError, type Role } from './server/kb/policy.ts';
+import { Retriever } from './server/kb/retriever.ts';
 import {
-  Caller,
-  KbDeps,
+  type Caller,
+  type KbDeps,
   answerGap,
   askGrounded,
   createOrBumpGap,
@@ -33,9 +33,9 @@ import {
   reviewModeration,
   runSandbox,
   syncEntry,
-} from './server/kb/service';
-import { AriSettings, sanitizeAriSettings } from './server/kb/settings';
-import { GenAI } from './server/kb/types';
+} from './server/kb/service.ts';
+import { type AriSettings, sanitizeAriSettings } from './server/kb/settings.ts';
+import type { GenAI } from './server/kb/types.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -64,9 +64,10 @@ function getServerGeminiKey(): string {
   return key;
 }
 
-function getAI(): GoogleGenAI {
+function getAI(apiVersion?: string): GoogleGenAI {
   return new GoogleGenAI({
     apiKey: getServerGeminiKey(),
+    ...(apiVersion ? { apiVersion } : {}),
     httpOptions: {
       headers: {
         'User-Agent': 'aistudio-build',
@@ -75,12 +76,53 @@ function getAI(): GoogleGenAI {
   });
 }
 
+function getBetaAI(): GoogleGenAI {
+  return getAI('v1beta');
+}
+
+const FALLBACK_TEXT_MODEL = 'gemini-3.1-flash-lite';
+
+function shouldFallbackModelError(err: unknown): boolean {
+  const { status, message } = getSafeErrorMessage(err);
+  const lower = message.toLowerCase();
+  return (
+    status === 429 ||
+    status === 503 ||
+    status === 500 ||
+    status === 502 ||
+    status === 404 ||
+    lower.includes('high demand') ||
+    lower.includes('overloaded') ||
+    lower.includes('unavailable') ||
+    lower.includes('resource_exhausted')
+  );
+}
+
+async function withModelFallback<T>(
+  primaryModel: string,
+  fn: (model: string) => Promise<T>,
+  fallbackModel = FALLBACK_TEXT_MODEL
+): Promise<T> {
+  try {
+    return await withGeminiRetry(() => fn(primaryModel), 2);
+  } catch (err) {
+    if (primaryModel !== fallbackModel && shouldFallbackModelError(err)) {
+      console.warn(`[Gemini fallback] ${primaryModel} -> ${fallbackModel}: ${getSafeErrorMessage(err).message}`);
+      return await withGeminiRetry(() => fn(fallbackModel), 2);
+    }
+    throw err;
+  }
+}
+
 function makeKbGenAI(): GenAI {
   const client = getAI();
   return {
     models: {
-      generateContent: (params: any) => client.models.generateContent(params),
-      embedContent: (params: any) => client.models.embedContent(params),
+      generateContent: (params: any) =>
+        withModelFallback(String(params?.model || GROUND_MODEL), (model) =>
+          client.models.generateContent({ ...params, model })
+        ),
+      embedContent: (params: any) => withGeminiRetry(() => client.models.embedContent(params), 2),
     },
     async uploadFile(data: Buffer, mimeType: string) {
       const file = await client.files.upload({
@@ -201,7 +243,26 @@ function handleKbError(res: Response, err: unknown, label: string) {
 }
 
 function getSafeErrorMessage(err: unknown): { status: number; message: string } {
-  let raw = err instanceof Error ? err.message : String(err || 'Server error');
+  let raw = '';
+  if (err instanceof Error) {
+    raw = err.message;
+  } else if (err && typeof err === 'object') {
+    const anyErr = err as Record<string, any>;
+    raw =
+      (typeof anyErr.message === 'string' && anyErr.message) ||
+      (typeof anyErr.reason === 'string' && anyErr.reason) ||
+      (typeof anyErr.error?.message === 'string' && anyErr.error.message) ||
+      (() => {
+        try {
+          return JSON.stringify(err);
+        } catch {
+          return String(err);
+        }
+      })();
+  } else {
+    raw = String(err || 'Server error');
+  }
+
   for (let i = 0; i < 3; i++) {
     try {
       const parsed = JSON.parse(raw);
@@ -231,9 +292,14 @@ async function withGeminiRetry<T>(fn: () => Promise<T>, maxAttempts = 3): Promis
       return await fn();
     } catch (err) {
       lastErr = err;
-      const { status } = getSafeErrorMessage(err);
-      if ((status === 429 || status === 503) && attempt < maxAttempts - 1) {
-        await new Promise((resolve) => setTimeout(resolve, 600 * Math.pow(2, attempt)));
+      const { status, message } = getSafeErrorMessage(err);
+      const retryable =
+        status === 429 ||
+        status === 503 ||
+        message.toLowerCase().includes('high demand') ||
+        message.toLowerCase().includes('overloaded');
+      if (retryable && attempt < maxAttempts - 1) {
+        await new Promise((resolve) => setTimeout(resolve, 450 * Math.pow(2, attempt)));
         continue;
       }
       throw err;
@@ -296,29 +362,155 @@ async function startServer() {
         return;
       }
       const ai = getAI();
-      const chat = ai.chats.create({
-        model: 'gemini-4-hydrogen',
-        history: sanitizedHistory,
-        config: {
-          ...(typeof systemInstruction === 'string' && systemInstruction.trim()
-            ? { systemInstruction: systemInstruction.slice(0, 24000) }
-            : {}),
-        },
-      });
+      const sysInst =
+        typeof systemInstruction === 'string' && systemInstruction.trim()
+          ? systemInstruction.slice(0, 24000)
+          : undefined;
 
-      const stream = await chat.sendMessageStream({ message: message.trim() });
-      for await (const chunk of stream) {
-        if (chunk.text) {
-          res.write(`data: ${JSON.stringify({ text: chunk.text })}\n\n`);
+      const streamFromModel = async (model: string): Promise<boolean> => {
+        const chat = ai.chats.create({
+          model,
+          history: sanitizedHistory,
+          config: {
+            ...(sysInst ? { systemInstruction: sysInst } : {}),
+          },
+        });
+        const stream = await chat.sendMessageStream({ message: message.trim() });
+        let emittedAny = false;
+        try {
+          for await (const chunk of stream) {
+            if (chunk.text) {
+              emittedAny = true;
+              res.write(`data: ${JSON.stringify({ text: chunk.text })}\n\n`);
+            }
+          }
+          return true;
+        } catch (streamErr) {
+          if (emittedAny) {
+            throw streamErr;
+          }
+          throw streamErr;
         }
-      }
+      };
+
+      await withModelFallback('gemini-4-hydrogen', streamFromModel);
       res.write('data: [DONE]\n\n');
       res.end();
     } catch (err) {
       const { message: errMsg } = getSafeErrorMessage(err);
       console.error('[API /chat/stream]', errMsg);
       res.write(`data: ${JSON.stringify({ error: errMsg })}\n\n`);
+      res.write('data: [DONE]\n\n');
       res.end();
+    }
+  });
+
+  // 1b. Speech Generation (TTS) via gemini-3.8-flash-lite-tts (returns audio/wav base64)
+  app.post('/api/gemini/tts', async (req: Request, res: Response) => {
+    const { text, voiceName, style } = req.body || {};
+    if (typeof text !== 'string' || !text.trim()) {
+      res.status(400).json({ error: 'Text is required for speech synthesis.' });
+      return;
+    }
+
+    try {
+      const settings = await kbStore.getSettings();
+      if (settings.limits.aiPaused) {
+        res.status(403).json({ error: 'Роботу ШІ тимчасово призупинено адміністратором.' });
+        return;
+      }
+      const allowedVoices = ['Puck', 'Charon', 'Kore', 'Fenrir', 'Zephyr'];
+      const chosenVoice =
+        typeof voiceName === 'string' && allowedVoices.includes(voiceName)
+          ? voiceName
+          : allowedVoices.includes(settings.voice.voiceName)
+            ? settings.voice.voiceName
+            : 'Kore';
+
+      const cleanText = text.replace(/\[ID:c[\w-]+\]/g, '').trim().slice(0, 2500);
+      const ai = getBetaAI();
+      const response = await withGeminiRetry(() =>
+        ai.models.generateContent({
+          model: 'gemini-3.8-flash-lite-tts',
+          contents: [
+            {
+              role: 'user',
+              parts: [
+                {
+                  text: cleanText,
+                  speechMetadata: {
+                    style:
+                      typeof style === 'string' && style.trim()
+                        ? style.slice(0, 120)
+                        : 'Warm, clear, supportive professional beauty mentor',
+                  },
+                },
+              ],
+            },
+          ],
+          config: {
+            responseModalities: ['AUDIO'],
+            speechConfig: {
+              voiceConfig: {
+                prebuiltVoiceConfig: { voiceName: chosenVoice },
+              },
+            },
+          },
+        })
+      );
+
+      const base64Audio = response.candidates?.[0]?.content?.parts?.[0]?.inlineData?.data;
+      if (!base64Audio) {
+        res.status(502).json({ error: 'TTS model returned no audio.' });
+        return;
+      }
+      res.json({ audioBase64: base64Audio, mimeType: 'audio/wav' });
+    } catch (err) {
+      const { status, message } = getSafeErrorMessage(err);
+      console.error('[API /tts]', message);
+      res.status(status).json({ error: message });
+    }
+  });
+
+  // 1c. Speech-to-Text Transcription via gemini-3.5-transcribe
+  app.post('/api/gemini/transcribe', async (req: Request, res: Response) => {
+    const { audioBase64, mimeType, lang } = req.body || {};
+    if (typeof audioBase64 !== 'string' || !audioBase64.trim() || audioBase64.length > 14_000_000) {
+      res.status(400).json({ error: 'Valid audioBase64 payload is required.' });
+      return;
+    }
+
+    try {
+      const settings = await kbStore.getSettings();
+      if (settings.limits.aiPaused) {
+        res.status(403).json({ error: 'Роботу ШІ тимчасово призупинено адміністратором.' });
+        return;
+      }
+      const cleanMime = typeof mimeType === 'string' && mimeType.startsWith('audio/')
+        ? mimeType.split(';')[0].trim()
+        : 'audio/webm';
+      const ai = getBetaAI();
+      const response = await withModelFallback(
+        'gemini-3.5-transcribe',
+        (model) =>
+          ai.models.generateContent({
+            model,
+            contents: {
+              parts: [
+                { inlineData: { mimeType: cleanMime, data: audioBase64 } },
+                {
+                  text: `Transcribe the spoken audio verbatim${lang === 'en' ? ' (primarily English)' : ' (primarily Ukrainian/Russian)'}. Return ONLY the transcribed text without quotes or commentary.`,
+                },
+              ],
+            },
+          }),
+        'gemini-3.1-flash-lite'
+      );
+      res.json({ text: (response.text || '').trim() });
+    } catch (err) {
+      const { status, message } = getSafeErrorMessage(err);
+      console.error('[API /transcribe]', message);
+      res.status(status).json({ error: message });
     }
   });
 
@@ -349,42 +541,44 @@ async function startServer() {
         inlineData: { data: img, mimeType: 'image/jpeg' },
       }));
 
-      const response = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
-        contents: {
-          parts: [...parts, { text: prompt.slice(0, 12000) }],
-        },
-        config: {
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              overallScore: { type: Type.NUMBER, description: 'Загальний бал від 1 до 10, може бути десятковим.' },
-              scoreBreakdown: {
-                type: Type.OBJECT,
-                properties: {
-                  symmetry: { type: Type.NUMBER, description: 'Оцінка симетрії від 1 до 10.' },
-                  direction: { type: Type.NUMBER, description: 'Оцінка напрямку від 1 до 10.' },
-                  cleanliness: { type: Type.NUMBER, description: 'Оцінка чистоти склейок від 1 до 10.' },
-                },
-                required: ['symmetry', 'direction', 'cleanliness'],
-              },
-              strengths: {
-                type: Type.ARRAY,
-                items: { type: Type.STRING },
-                description: 'Масив з 2-3 речень, що описують сильні сторони роботи.',
-              },
-              improvements: {
-                type: Type.ARRAY,
-                items: { type: Type.STRING },
-                description: 'Масив з 2-3 речень, що описують зони для покращення.',
-              },
-              advice: { type: Type.STRING, description: "Детальна порада рівня 'Master-Level' для покращення техніки." },
-            },
-            required: ['overallScore', 'scoreBreakdown', 'strengths', 'improvements', 'advice'],
+      const response = await withModelFallback('gemini-4-hydrogen', (model) =>
+        ai.models.generateContent({
+          model,
+          contents: {
+            parts: [...parts, { text: prompt.slice(0, 12000) }],
           },
-        },
-      });
+          config: {
+            responseMimeType: 'application/json',
+            responseSchema: {
+              type: Type.OBJECT,
+              properties: {
+                overallScore: { type: Type.NUMBER, description: 'Загальний бал від 1 до 10, може бути десятковим.' },
+                scoreBreakdown: {
+                  type: Type.OBJECT,
+                  properties: {
+                    symmetry: { type: Type.NUMBER, description: 'Оцінка симетрії від 1 до 10.' },
+                    direction: { type: Type.NUMBER, description: 'Оцінка напрямку від 1 до 10.' },
+                    cleanliness: { type: Type.NUMBER, description: 'Оцінка чистоти склейок від 1 до 10.' },
+                  },
+                  required: ['symmetry', 'direction', 'cleanliness'],
+                },
+                strengths: {
+                  type: Type.ARRAY,
+                  items: { type: Type.STRING },
+                  description: 'Масив з 2-3 речень, що описують сильні сторони роботи.',
+                },
+                improvements: {
+                  type: Type.ARRAY,
+                  items: { type: Type.STRING },
+                  description: 'Масив з 2-3 речень, що описують зони для покращення.',
+                },
+                advice: { type: Type.STRING, description: "Детальна порада рівня 'Master-Level' для покращення техніки." },
+              },
+              required: ['overallScore', 'scoreBreakdown', 'strengths', 'improvements', 'advice'],
+            },
+          },
+        })
+      );
 
       if (!response.text) {
         res.status(502).json({ error: 'AI response is empty.' });
@@ -408,9 +602,10 @@ async function startServer() {
 
     try {
       const ai = getAI();
-      const response = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
-        contents: `
+      const response = await withModelFallback('gemini-4-hydrogen', (model) =>
+        ai.models.generateContent({
+          model,
+          contents: `
           Analyze the following unstructured text.
           Organize it into a structured array of SECTIONS -> LESSONS -> STEPS for a learning platform.
 
@@ -425,60 +620,61 @@ async function startServer() {
           TEXT TO ANALYZE:
           ${rawText.slice(0, 20000)}
         `,
-        config: {
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.ARRAY,
-            items: {
-              type: Type.OBJECT,
-              properties: {
-                title: { type: Type.STRING },
-                description: { type: Type.STRING },
-                lessons: {
-                  type: Type.ARRAY,
-                  items: {
-                    type: Type.OBJECT,
-                    properties: {
-                      title: { type: Type.STRING },
-                      description: { type: Type.STRING },
-                      steps: {
-                        type: Type.ARRAY,
-                        items: {
-                          type: Type.OBJECT,
-                          properties: {
-                            title: { type: Type.STRING },
-                            description: { type: Type.STRING },
-                            type: { type: Type.STRING, enum: ['lecture', 'quiz', 'interaction'] },
-                            media: { type: Type.STRING },
-                            aiPrompt: { type: Type.STRING },
-                            ragQuery: { type: Type.STRING },
-                            question: { type: Type.STRING },
-                            correctAnswer: { type: Type.STRING },
-                            quizQuestions: {
-                              type: Type.ARRAY,
-                              items: {
-                                type: Type.OBJECT,
-                                properties: {
-                                  question: { type: Type.STRING },
-                                  options: { type: Type.ARRAY, items: { type: Type.STRING } },
-                                  correctOptionIndex: { type: Type.NUMBER },
+          config: {
+            responseMimeType: 'application/json',
+            responseSchema: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  title: { type: Type.STRING },
+                  description: { type: Type.STRING },
+                  lessons: {
+                    type: Type.ARRAY,
+                    items: {
+                      type: Type.OBJECT,
+                      properties: {
+                        title: { type: Type.STRING },
+                        description: { type: Type.STRING },
+                        steps: {
+                          type: Type.ARRAY,
+                          items: {
+                            type: Type.OBJECT,
+                            properties: {
+                              title: { type: Type.STRING },
+                              description: { type: Type.STRING },
+                              type: { type: Type.STRING, enum: ['lecture', 'quiz', 'interaction'] },
+                              media: { type: Type.STRING },
+                              aiPrompt: { type: Type.STRING },
+                              ragQuery: { type: Type.STRING },
+                              question: { type: Type.STRING },
+                              correctAnswer: { type: Type.STRING },
+                              quizQuestions: {
+                                type: Type.ARRAY,
+                                items: {
+                                  type: Type.OBJECT,
+                                  properties: {
+                                    question: { type: Type.STRING },
+                                    options: { type: Type.ARRAY, items: { type: Type.STRING } },
+                                    correctOptionIndex: { type: Type.NUMBER },
+                                  },
                                 },
                               },
                             },
+                            required: ['title', 'type'],
                           },
-                          required: ['title', 'type'],
                         },
                       },
+                      required: ['title', 'steps'],
                     },
-                    required: ['title', 'steps'],
                   },
                 },
+                required: ['title', 'lessons'],
               },
-              required: ['title', 'lessons'],
             },
           },
-        },
-      });
+        })
+      );
 
       if (!response.text) {
         res.status(502).json({ error: 'Failed to generate course structure.' });
@@ -546,9 +742,10 @@ async function startServer() {
 
     try {
       const ai = getAI();
-      const response = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
-        contents: `
+      const response = await withModelFallback('gemini-4-hydrogen', (model) =>
+        ai.models.generateContent({
+          model,
+          contents: `
           Act as a professional educational copywriter for the Beauty Industry (Lash & Brow).
           Write a compelling, structured course description (summary).
 
@@ -559,7 +756,8 @@ async function startServer() {
 
           Generate ONLY the description text.
         `,
-      });
+        })
+      );
 
       res.json({ summary: response.text?.trim() || '' });
     } catch (err) {
@@ -597,9 +795,10 @@ async function startServer() {
 
     try {
       const ai = getAI();
-      const response = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
-        contents: `
+      const response = await withModelFallback('gemini-4-hydrogen', (model) =>
+        ai.models.generateContent({
+          model,
+          contents: `
           ${systemPrompt}
 
           CONTEXT:
@@ -610,7 +809,8 @@ async function startServer() {
 
           Generate the content for the '${targetField}' field. Output ONLY the generated text, no markdown or labels.
         `,
-      });
+        })
+      );
 
       res.json({ text: response.text?.trim() || '' });
     } catch (err) {
@@ -790,9 +990,9 @@ async function startServer() {
 
     try {
       const ai = getAI();
-      const response = await withGeminiRetry(() =>
+      const response = await withModelFallback('gemini-4-hydrogen', (model) =>
         ai.models.generateContent({
-          model: 'gemini-4-hydrogen',
+          model,
           contents: [
             ...sanitizedHistory,
             { role: 'user', parts: [{ text: prompt.trim().slice(0, 4000) }] },
@@ -843,9 +1043,9 @@ async function startServer() {
     try {
       await staffOnly(req);
       const ai = getAI();
-      const response = await withGeminiRetry(() =>
+      const response = await withModelFallback(GROUND_MODEL, (model) =>
         ai.models.generateContent({
-          model: GROUND_MODEL,
+          model,
           contents: `Analyze this text about lash & brow artistry and suggest 3-5 relevant short tags in Ukrainian. Output ONLY comma-separated tags without numbering.\n\n${content.slice(0, 4000)}`,
         })
       );
@@ -1239,6 +1439,7 @@ async function startServer() {
       server: {
         middlewareMode: true,
         hmr: false,
+        ws: false,
         allowedHosts: true,
       },
       appType: 'spa',
@@ -1263,7 +1464,7 @@ async function startServer() {
       wss.handleUpgrade(request, socket, head, (ws) => {
         wss.emit('connection', ws, request);
       });
-    } else if (IS_PROD) {
+    } else {
       socket.destroy();
     }
   });
@@ -1332,11 +1533,13 @@ async function startServer() {
             closeAll();
             return;
           }
-          const ai = getAI();
-          const voiceName =
+          const ai = getBetaAI();
+          const allowedLiveVoices = ['Puck', 'Charon', 'Kore', 'Fenrir', 'Zephyr'];
+          const rawVoice =
             typeof parsed.voiceName === 'string' && parsed.voiceName
               ? parsed.voiceName
               : settings.voice.voiceName;
+          const voiceName = allowedLiveVoices.includes(rawVoice) ? rawVoice : 'Kore';
           const systemInstruction =
             typeof parsed.systemInstruction === 'string' ? parsed.systemInstruction.slice(0, 12000) : '';
           const enableKbTools = Boolean(parsed.enableKbTools) && settings.features.voiceTools;
@@ -1446,13 +1649,21 @@ async function startServer() {
                 }
               },
               onerror: (err: unknown) => {
-                console.error('[WS /api/gemini/live]', err);
+                const { message } = getSafeErrorMessage(err);
+                console.error('[WS /api/gemini/live onerror]', err);
                 if (clientWs.readyState === WebSocket.OPEN) {
-                  clientWs.send(JSON.stringify({ type: 'error', message: 'Live session error.' }));
+                  clientWs.send(JSON.stringify({ type: 'error', message: message || 'Live session error.' }));
                 }
                 closeAll();
               },
-              onclose: () => {
+              onclose: (ev: any) => {
+                console.log('[WS /api/gemini/live onclose]', ev?.code, ev?.reason);
+                if (!isClosing && ev?.code && ev.code !== 1000 && clientWs.readyState === WebSocket.OPEN) {
+                  const reasonText = typeof ev.reason === 'string' && ev.reason.trim()
+                    ? ev.reason.trim()
+                    : `Live session closed (${ev.code})`;
+                  clientWs.send(JSON.stringify({ type: 'error', message: reasonText }));
+                }
                 closeAll();
               },
             },
@@ -1479,6 +1690,17 @@ async function startServer() {
           });
         } catch (err) {
           console.error('[WS /api/gemini/live audio]', err);
+        }
+      }
+
+      if (parsed?.type === 'text' && typeof parsed.text === 'string' && parsed.text.trim() && liveSession) {
+        try {
+          liveSession.sendClientContent({
+            turns: [{ role: 'user', parts: [{ text: parsed.text.trim().slice(0, 4000) }] }],
+            turnComplete: true,
+          });
+        } catch (err) {
+          console.error('[WS /api/gemini/live text]', err);
         }
       }
     });
